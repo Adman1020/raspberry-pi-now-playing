@@ -1,0 +1,96 @@
+<?php
+// JSON endpoint polled by index.php. All Spotify and ListenBrainz calls happen here,
+// on the Pi, so no keys or tokens ever reach the browser.
+//
+// Response:
+//   { "state": "playing" | "idle",
+//     "spotify_login_needed": bool,   // true until spotify_login.php has been used, or after the login expires
+//     "source": "spotify" | "listenbrainz",
+//     "track": { name, artist, album, art, duration_ms },   // when playing
+//     "progress_ms": int|null,
+//     "idle": { user, listen_count, last_played, top_albums, stats_range },  // when idle
+//     "errors": [ ... ] }
+
+require __DIR__ . '/lib.php';
+
+header('Content-Type: application/json');
+header('Cache-Control: no-store');
+
+$out = ['state' => 'idle', 'source' => 'spotify', 'errors' => []];
+$hasLB = LISTENBRAINZ_USER !== '';
+
+// ---- Now playing: Spotify direct, ListenBrainz as a fallback (also used if the Spotify login has expired).
+$now = null;
+$loginNeeded = false;
+try {
+	$now = spotifyNowPlaying();
+} catch (Throwable $e) {
+	$loginNeeded = $e instanceof SpotifyNotAuthorised;
+	$out['errors'][] = $e->getMessage();
+	if ($hasLB) {
+		try {
+			$lbTrack = cached('lb-playing-now', 15, 'listenBrainzPlayingNow');
+			if ($lbTrack) {
+				$now = ['playing' => true, 'track' => $lbTrack, 'progress_ms' => null];
+				$out['source'] = 'listenbrainz';
+			}
+		} catch (Throwable $e2) {
+			$out['errors'][] = $e2->getMessage();
+		}
+	}
+}
+$out['spotify_login_needed'] = $loginNeeded;
+
+if ($now && $now['playing'] && $now['track']) {
+	$out['state'] = 'playing';
+	$out['track'] = $now['track'];
+	$out['progress_ms'] = $now['progress_ms'];
+	echo json_encode($out);
+	exit;
+}
+
+// ---- Idle screen data.
+$idle = [
+	'user' => DISPLAY_NAME !== '' ? DISPLAY_NAME : LISTENBRAINZ_USER,
+	'listen_count' => null,
+	'last_played' => null,
+	'top_albums' => [],
+	'stats_range' => LISTENBRAINZ_STATS_RANGE,
+];
+
+// Last played: Spotify is up to date; ListenBrainz is used if Spotify fails.
+if (!$loginNeeded) {
+	try {
+		$idle['last_played'] = cached('spotify-last-played', 20, 'spotifyLastPlayed');
+	} catch (Throwable $e) {
+		$out['errors'][] = $e->getMessage();
+	}
+}
+// If Spotify says something is paused, show that rather than an older track.
+if ($now && $now['track'] && !$now['playing']) {
+	$idle['last_played'] = $now['track'];
+}
+
+if ($hasLB) {
+	if (!$idle['last_played']) {
+		try {
+			$idle['last_played'] = cached('lb-last-listen', 60, 'listenBrainzLastListen');
+		} catch (Throwable $e) {
+			$out['errors'][] = $e->getMessage();
+		}
+	}
+	try {
+		$idle['listen_count'] = cached('lb-listen-count', 300, 'listenBrainzListenCount');
+	} catch (Throwable $e) {
+		$out['errors'][] = $e->getMessage();
+	}
+	try {
+		// ListenBrainz recalculates stats periodically, so there's no point asking often.
+		$idle['top_albums'] = cached('lb-top-albums', 3600, fn() => listenBrainzTopAlbums(12));
+	} catch (Throwable $e) {
+		$out['errors'][] = $e->getMessage();
+	}
+}
+
+$out['idle'] = $idle;
+echo json_encode($out);

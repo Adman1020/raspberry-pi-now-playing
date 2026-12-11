@@ -1,4 +1,21 @@
 <?php
-// Copy to config.local.php (gitignored) and fill in.
-define('LASTFM_API_KEY', 'yourapikey');
-define('LASTFM_USER', 'yourusername');
+// Copy to config.local.php (gitignored) and fill in. See PI.md, "Spotify + ListenBrainz setup".
+
+// Spotify app from https://developer.spotify.com/dashboard (needs Spotify Premium on the owner account).
+define('SPOTIFY_CLIENT_ID', 'your-client-id');
+define('SPOTIFY_CLIENT_SECRET', 'your-client-secret');
+// Must match a redirect URI in the Spotify app settings exactly.
+// Spotify only allows plain http on loopback, so log in via an SSH tunnel (see PI.md).
+define('SPOTIFY_REDIRECT_URI', 'http://127.0.0.1:8888/spotify_login.php');
+
+// ListenBrainz, for the idle screen (scrobble count, top albums). Leave the user empty to skip.
+define('LISTENBRAINZ_USER', 'yourusername');
+define('LISTENBRAINZ_TOKEN', '');           // optional: user token from listenbrainz.org/settings
+define('LISTENBRAINZ_STATS_RANGE', 'week'); // this_week, week, this_month, month, year, all_time
+
+// Name shown on the idle screen (defaults to the ListenBrainz user).
+define('DISPLAY_NAME', '');
+
+// Where the Spotify token and caches are kept. Must be writable by Apache (www-data)
+// and outside the web root.
+define('NOWPLAYING_DATA_DIR', '/var/lib/nowplaying');

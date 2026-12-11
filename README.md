@@ -1,5 +1,7 @@
 # raspberry-pi-now-playing
-A now playing screen for the Raspberry Pi using the Last.fm API.
+A now playing screen for the Raspberry Pi.
+
+**This fork** reads Spotify directly for "now playing" and ListenBrainz for listening stats, because Last.fm's API now requires a paid Pro subscription for reads (from 1 December 2026). Setup: see [PI.md](PI.md#spotify--listenbrainz-setup).
 
 This project is detailed, with photos of how I used it with a Raspberry Pi and Hyperpixel, here: https://chorus.fm/news/now-playing-my-raspberry-pi-weekend-project/
 

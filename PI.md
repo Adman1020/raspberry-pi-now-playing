@@ -1,7 +1,12 @@
 # NowPlaying Pi
 
 Fork of [jasontate/raspberry-pi-now-playing](https://github.com/jasontate/raspberry-pi-now-playing)
-(Last.fm "now playing" page, shown full-screen on a small square display).
+("now playing" page, shown full-screen on a small square display).
+
+Upstream read everything from the Last.fm API. Since 1 December 2026 Last.fm only answers read
+calls for keys owned by a Pro subscriber (error 33), so this fork now reads **Spotify directly** for
+"now playing" and **ListenBrainz** for the idle-screen stats. Scrobbling to Last.fm is still free
+and unaffected; the screen simply no longer reads from it.
 Upstream is the `upstream` remote; this fork is `origin`. The Pi was originally set up
 by cloning upstream into `/var/www/html` and deleting `.git`; it has since been re-initialised as a checkout of this fork.
 
@@ -21,8 +26,17 @@ by cloning upstream into `/var/www/html` and deleting `.git`; it has since been 
 
 ## How it works
 
-1. Apache serves `/var/www/html` (this repo's `index.php`, `style.min.css`, `artwork-placeholder.png`).
-2. `index.php` polls the Last.fm API (`LASTFM_API_KEY`, `LASTFM_USER`) for recent tracks.
+1. Apache serves `/var/www/html` (this repo's `index.php`, `api.php`, `lib.php`, `spotify_login.php`,
+   `style.min.css`, `artwork-placeholder.png`).
+2. `index.php` is a static page; its JavaScript polls `api.php` every 5 s while playing, 15 s when idle.
+   `api.php` does all outside calls on the Pi, so no keys or tokens reach the browser:
+   - **Now playing:** Spotify Web API `GET /me/player/currently-playing` (title, artist, album, 640px
+     artwork, position, duration). Podcasts are shown too.
+   - **Idle screen:** last played from Spotify `recently-played`; scrobble count and top albums from
+     ListenBrainz (`listen-count`, `stats/user/.../release-groups`), covers from the Cover Art Archive.
+   - **Fallbacks:** if Spotify errors, is rate-limited or the login has expired, "now playing" comes from
+     ListenBrainz `playing-now` (no artwork, and it lags) and the idle screen shows a "Spotify login needed" notice.
+   - Spotify tokens and small caches live in `/var/lib/nowplaying` (outside the web root).
 3. labwc autostart (`pi/labwc/autostart`) launches Chromium in kiosk mode on `http://nowplaying.local`.
 4. `hyperpixel-mqtt.service` runs `pi/hyperpixel_mqtt_control_final.py`, which switches the display
    backlight on MQTT `nowplaying/backlight` messages. See "Screen power control" below.
@@ -56,15 +70,67 @@ Manual test, from any machine with `mosquitto_pub`:
 mosquitto_pub -h 192.168.0.4 -u <user> -P <password> -t nowplaying/backlight -m off   # or: on
 ```
 
+## Spotify + ListenBrainz setup
+
+One-off, in this order.
+
+**1. Spotify app** (needs Spotify Premium on the account that owns it)
+
+1. Go to <https://developer.spotify.com/dashboard>, *Create app*. Any name; tick **Web API**.
+2. Add the redirect URI **`http://127.0.0.1:8888/spotify_login.php`** exactly. Spotify only allows
+   plain `http` on a loopback address, which is why the login goes through an SSH tunnel (step 4).
+3. Note the Client ID and Client Secret.
+4. If the login later says your account isn't registered for the app, add your Spotify email under
+   the app's *User Management*.
+
+**2. ListenBrainz**
+
+1. Create an account at <https://listenbrainz.org>.
+2. Settings > Music services > connect Spotify, so plays are recorded (this is what feeds the scrobble
+   count and top albums; it also feeds the `playing-now` fallback).
+3. Optional: import your Last.fm history (Settings > Import). Turn off "Hide recent listening
+   information" in Last.fm's privacy settings first.
+4. Optional: copy your user token from Settings into `LISTENBRAINZ_TOKEN` (higher rate limits).
+5. Top-album stats are calculated by ListenBrainz periodically, so a new account shows an empty grid for a while.
+
+**3. On the Pi**
+
+```bash
+cd /var/www/html && git pull
+sudo install -d -o www-data -g www-data -m 770 /var/lib/nowplaying
+cp config.local.php.example config.local.php   # the old Last.fm settings are no longer used
+nano config.local.php                          # Spotify client ID/secret, ListenBrainz user
+```
+
+**4. Log in to Spotify** (from your computer)
+
+```bash
+ssh -L 8888:127.0.0.1:80 nowplaying
+```
+
+Leave that open, browse to <http://127.0.0.1:8888/spotify_login.php>, click *Log in with Spotify*
+and approve. The page refuses requests that don't come in over loopback, so it isn't reachable from
+the rest of the network.
+
+**Every ~6 months** Spotify expires the login. The idle screen then shows "Spotify login needed" and
+"now playing" falls back to ListenBrainz; repeat step 4.
+
+**Troubleshooting:** `curl -s http://localhost/api.php` on the Pi shows what the screen gets,
+including an `errors` list.
+
 ## Changes from upstream
 
-- `index.php`: CSS rule hiding the mouse cursor; Last.fm key/user loaded from `config.local.php` instead of hardcoded.
+- Data source: Spotify Web API + ListenBrainz instead of Last.fm (`api.php`, `lib.php`, `spotify_login.php`);
+  `index.php` rewritten to poll `api.php`. The play-count/loved line is now an elapsed/total time line.
+- `index.php`: CSS rule hiding the mouse cursor.
 - `style.min.css`: `cursor:none` on `body`.
 - Extra Pi files under `pi/` (not part of upstream).
 
 ## Secrets (not in git)
 
-- `LASTFM_API_KEY` / `LASTFM_USER` in `/var/www/html/config.local.php` on the Pi (gitignored; template in `config.local.php.example`).
+- Spotify client ID/secret and ListenBrainz user/token in `/var/www/html/config.local.php` on the Pi
+  (gitignored; template in `config.local.php.example`).
+- Spotify refresh token in `/var/lib/nowplaying/spotify-token.json` (written by `spotify_login.php`).
 - `MQTT_USERNAME` / `MQTT_PASSWORD` in `/home/pi/hyperpixel_mqtt_control_final.py` on the Pi.
 
 The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of this fork, so deploying is `cd /var/www/html && git pull`.
@@ -73,7 +139,8 @@ The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of
 
 | Repo | On the Pi |
 |---|---|
-| `index.php`, `style.min.css`, `style.css`, `artwork-placeholder.png` | `/var/www/html/` |
+| `index.php`, `api.php`, `lib.php`, `spotify_login.php`, `style.min.css`, `style.css`, `artwork-placeholder.png` | `/var/www/html/` |
+| (created at setup) | `/var/lib/nowplaying/` (owner `www-data`, mode 770) |
 | `pi/hyperpixel_mqtt_control_final.py` | `/home/pi/hyperpixel_mqtt_control_final.py` |
 | `pi/systemd/hyperpixel-mqtt.service` | `/etc/systemd/system/hyperpixel-mqtt.service` |
 | `pi/labwc/*` | `/home/pi/.config/labwc/` |
@@ -85,8 +152,11 @@ The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of
 git fetch upstream && git merge upstream/main
 ```
 
+Upstream is still Last.fm-only (no changes since December 2024), so expect conflicts in `index.php`
+if it ever changes; keep this fork's version.
+
 ## Rebuild notes
 
 Install `apache2 php php8.4-curl php8.4-mbstring python3-paho-mqtt unclutter chromium`, enable the
-Hyperpixel overlay in `config.txt`, copy the files above, then
+Hyperpixel overlay in `config.txt`, copy the files above, do "Spotify + ListenBrainz setup", then
 `sudo systemctl enable --now hyperpixel-mqtt.service`.

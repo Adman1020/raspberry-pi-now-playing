@@ -1,289 +1,173 @@
-<?php
-session_start();
-
-// Constants
-// Defines LASTFM_API_KEY and LASTFM_USER (see config.local.php.example)
-require __DIR__ . '/config.local.php';
-define('CACHE_DURATION', 300); // 5 minutes
-
-// Helper functions
-function fetchFromLastFM($endpoint) {
-	$ch = curl_init();
-	curl_setopt($ch, CURLOPT_URL, $endpoint);
-	curl_setopt($ch, CURLOPT_USERAGENT, $_SERVER['HTTP_USER_AGENT']);
-	curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
-	curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-	$response = curl_exec($ch);
-	curl_close($ch);
-	return json_decode($response, true);
-}
-
-function titleCase($string) {
-	$minorWords = ['a', 'an', 'and', 'as', 'at', 'but', 'by', 'en', 'for', 'if', 'in', 'of', 'on', 'or', 'per', 'the', 'to', 'via'];
-	$pieces = preg_split('/(\s+|[(){}[\]<>.,;!?])/u', $string, -1, PREG_SPLIT_DELIM_CAPTURE);
-	foreach ($pieces as $key => $word) {
-		if (ctype_alpha($word) && (!in_array(mb_strtolower($word), $minorWords) || $key === 0 || $key === count($pieces) - 1)) {
-			$pieces[$key] = ucfirst(mb_strtolower($word));
-		} else {
-			$pieces[$key] = mb_strtolower($word);
-		}
-	}
-	return implode('', $pieces);
-}
-
-function getCachedData($cacheKey, $fetchFunction) {
-	if (isset($_SESSION[$cacheKey]) && time() - $_SESSION[$cacheKey]['timestamp'] < CACHE_DURATION) {
-		return $_SESSION[$cacheKey]['data'];
-	}
-
-	$data = $fetchFunction();
-	$_SESSION[$cacheKey] = ['data' => $data, 'timestamp' => time()];
-	return $data;
-}
-
-// API Endpoints
-$recentTracksEndpoint = "https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks&user=" . LASTFM_USER . "&limit=2&api_key=" . LASTFM_API_KEY . "&format=json";
-$userInfoEndpoint = "https://ws.audioscrobbler.com/2.0/?method=user.getinfo&user=" . LASTFM_USER . "&api_key=" . LASTFM_API_KEY . "&format=json";
-$topAlbumsEndpoint = "https://ws.audioscrobbler.com/2.0/?method=user.gettopalbums&user=" . LASTFM_USER . "&api_key=" . LASTFM_API_KEY . "&period=7day&limit=12&format=json";
-
-// Fetch recent tracks
-$recentTracks = fetchFromLastFM($recentTracksEndpoint);
-$currentTrack = $recentTracks['recenttracks']['track'][0] ?? null;
-
-// Track info
-$isNowPlaying = isset($currentTrack['@attr']['nowplaying']);
-$trackInfo = [
-	'name' => titleCase($currentTrack['name'] ?? ''),
-	'album' => titleCase($currentTrack['album']['#text'] ?? ''),
-	'artist' => titleCase($currentTrack['artist']['#text'] ?? ''),
-	'albumArt' => str_replace('300x300', '600x600', $currentTrack['image'][3]['#text'] ?? 'artwork-placeholder.png'),
-	'status' => $isNowPlaying ? 'Now Playing' : 'Last Played',
-	'playcount' => '',
-	'loved' => false,
-];
-
-// Fetch play count and loved status if playing
-if ($isNowPlaying) {
-	$trackInfoEndpoint = "https://ws.audioscrobbler.com/2.0/?method=track.getInfo&username=" . LASTFM_USER . "&artist=" . urlencode($trackInfo['artist']) . "&track=" . urlencode($trackInfo['name']) . "&api_key=" . LASTFM_API_KEY . "&format=json";
-	$trackDetails = fetchFromLastFM($trackInfoEndpoint);
-	$trackInfo['playcount'] = $trackDetails['track']['userplaycount'] ?? 0;
-	$trackInfo['loved'] = ($trackDetails['track']['userloved'] ?? 0) == 1;
-}
-
-// Fetch and cache top albums
-$topAlbums = getCachedData('top_albums', function () use ($topAlbumsEndpoint) {
-	return fetchFromLastFM($topAlbumsEndpoint)['topalbums']['album'] ?? [];
-});
-?>
-
 <!DOCTYPE html>
 <html lang="en" class="no-js">
 <head>
 	<meta charset="utf-8">
-	<meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
-	<title><?php echo $trackInfo['status']; ?> from Last.fm</title>
+	<title>Now Playing</title>
 	<link rel="stylesheet" href="/static/css/normalize.min.css">
-	<link rel="stylesheet" href="style.min.css?v1">
+	<link rel="stylesheet" href="style.min.css?v2">
 	<style>
-		/* This is the best place to force no cursor for the entire page */
-		*, *::before, *::after {
-			cursor: none !important;
-		}
-		.artwork { background-image: url("<?php echo $trackInfo['albumArt']; ?>"); }
+		/* Hide the cursor everywhere on the kiosk */
+		*, *::before, *::after { cursor: none !important; }
+		.artwork { background-image: none; }
+		.notice { margin: 8px 20px 0; font-size: 14px; color: #E8A33D; }
 	</style>
 	<script>
-		let playing = <?php echo $isNowPlaying ? 'true' : 'false'; ?>;
-		let isTransitioning = false; // Track if we're in quick polling mode
-		let quickPollingStart = null; // Track when quick polling started
-		let pollInterval = playing ? 10000 : 20000; // Default: 10s for playing, 20s for idle
+		// Polls api.php, which reads Spotify (now playing) and ListenBrainz (idle stats) on the Pi.
+		const PLACEHOLDER = 'artwork-placeholder.png';
+		const POLL_PLAYING_MS = 5000;
+		const POLL_IDLE_MS = 15000;
+		const IDLE_CONFIRMATIONS = 2; // idle polls in a row before leaving the now-playing view
 
-		async function fetchTrackData() {
+		let view = null;          // 'playing' | 'idle'
+		let shownKey = '';        // track currently on screen
+		let idleCount = 0;
+		let lastIdleKey = '';
+		// For the ticking elapsed time between polls
+		let progress = { ms: null, at: 0, duration: null };
+
+		async function poll() {
+			let delay = view === 'playing' ? POLL_PLAYING_MS : POLL_IDLE_MS;
 			try {
-				const response = await fetch('<?php echo $recentTracksEndpoint; ?>');
+				const response = await fetch('api.php', { cache: 'no-store' });
 				const data = await response.json();
-				const tracks = data.recenttracks.track;
-		
-				const recentTrack = tracks[0];
-				const nowPlaying = recentTrack && recentTrack["@attr"] && recentTrack["@attr"].nowplaying;
-		
-				if (nowPlaying) {
-					console.log('Now Playing detected:', recentTrack);
-					updatePlayingTrack(recentTrack);
-					pollInterval = 10000; // Normal polling (10 seconds when playing)
-					isTransitioning = false; // Reset transition state
-					quickPollingStart = null; // Reset quick polling timer
+				if (data.errors && data.errors.length) console.warn('api.php:', data.errors);
+
+				if (data.state === 'playing') {
+					idleCount = 0;
+					showPlaying(data.track, data.progress_ms);
+					delay = POLL_PLAYING_MS;
 				} else {
-					if (!isTransitioning) {
-						console.log('Idle state detected, entering quick polling.');
-						pollInterval = 5000; // Quick polling every 5 seconds
-						isTransitioning = true; // Mark as transitioning
-						quickPollingStart = Date.now(); // Record start time of quick polling
-					} else if (quickPollingStart && Date.now() - quickPollingStart > 120000) { 
-						// 120000ms = 2 minutes
-						console.log('Quick polling timeout reached, reverting to slower polling.');
-						pollInterval = 20000; // Revert to slower polling (20 seconds)
-						isTransitioning = false; // Reset transitioning state
-						quickPollingStart = null; // Reset quick polling timer
+					idleCount++;
+					if (view !== 'playing' || idleCount >= IDLE_CONFIRMATIONS) {
+						showIdle(data.idle || {}, data.spotify_login_needed);
+						delay = POLL_IDLE_MS;
 					} else {
-						console.log('Still in idle, continuing quick polling.');
+						delay = POLL_PLAYING_MS; // re-check quickly before switching
 					}
-					updateIdleState(recentTrack);
 				}
-		
-				currentTrackCache.recentTrack = recentTrack;
 			} catch (error) {
-				console.error('Error fetching track data:', error);
+				console.error('Error fetching api.php:', error);
 			} finally {
-				setTimeout(fetchTrackData, pollInterval);
+				setTimeout(poll, delay);
 			}
 		}
 
-		let currentTrackCache = { name: '', artist: '', endTime: null };
-		
-		function updatePlayingTrack(track) {
-			const trackName = track.name || 'Unknown Track';
-			const artistName = track.artist['#text'] || 'Unknown Artist';
-		
-			// Check if the track has changed
-			if (currentTrackCache.name === trackName && currentTrackCache.artist === artistName) {
-				return; // No need to fetch details again
-			}
-		
-			currentTrackCache = { name: trackName, artist: artistName, endTime: null };
-		
-			if (!document.querySelector('.art_image')) {
+		function setImage(img, url) {
+			img.onerror = () => { img.onerror = null; img.src = PLACEHOLDER; };
+			img.src = url || PLACEHOLDER;
+		}
+
+		function showPlaying(track, progressMs) {
+			if (view !== 'playing') {
 				renderNowPlayingLayout();
+				view = 'playing';
+				shownKey = '';
 			}
-			
-			document.title = `${trackName} by ${artistName} - Now Playing`;
-		
-			const albumName = track.album['#text'] || 'Unknown Album';
-			const albumArt = track.image[3]['#text'] || 'artwork-placeholder.png';
-		
-			document.querySelector('.track').textContent = trackName;
-			document.querySelector('.artist').textContent = artistName;
-			document.querySelector('.album').textContent = albumName;
-			document.querySelector('.art_image').src = albumArt;
-		
-			fetchTrackDetails(artistName, trackName);
-		}
-		
-		async function fetchTrackDetails(artist, track) {
-			try {
-				const response = await fetch(`https://ws.audioscrobbler.com/2.0/?method=track.getInfo&username=<?php echo LASTFM_USER; ?>&artist=${encodeURIComponent(artist)}&track=${encodeURIComponent(track)}&api_key=<?php echo LASTFM_API_KEY; ?>&format=json`);
-				const data = await response.json();
-		
-				const playcount = data.track?.userplaycount || 0;
-				const loved = data.track?.userloved === "1";
-				const durationMs = parseInt(data.track?.duration, 10); // Duration in milliseconds
-		
-				const playcountElement = document.querySelector('.number');
-				if (playcountElement) {
-					playcountElement.textContent = `${playcount.toLocaleString()} Plays${loved ? ' ❤️' : ''}`;
-				}
-		
-				const recentTrack = currentTrackCache.recentTrack;
-				if (recentTrack?.["@attr"]?.nowplaying && durationMs > 0) {
-					console.log('Now Playing track detected.');
-					const currentTime = Date.now();
-					currentTrackCache.endTime = currentTime + durationMs;
-				} else if (durationMs > 0 && recentTrack?.date?.uts) {
-					const startTime = parseInt(recentTrack.date.uts, 10) * 1000;
-					currentTrackCache.endTime = startTime + durationMs;
-				}
-			} catch (error) {
-				console.error('Error fetching track details:', error);
-			}
-		}
-		
-		function updateTrackDetails({ playcount, loved }) {
-			const playcountElement = document.querySelector('.number');
-			if (playcountElement) {
-				playcountElement.textContent = `${playcount.toLocaleString()} Plays${loved ? ' ❤️' : ''}`;
-			}
+			progress = { ms: progressMs, at: Date.now(), duration: track.duration_ms };
+
+			const key = `${track.name}|${track.artist}|${track.album}`;
+			if (key === shownKey) return;
+			shownKey = key;
+
+			document.title = `${track.name} by ${track.artist} - Now Playing`;
+			document.querySelector('.track').textContent = track.name || 'Unknown Track';
+			document.querySelector('.artist').textContent = track.artist || 'Unknown Artist';
+			document.querySelector('.album').textContent = track.album || '';
+			setImage(document.querySelector('.art_image'), track.art);
+			document.querySelector('.artwork').style.backgroundImage =
+				track.art ? `url("${encodeURI(track.art)}")` : 'none';
+			tick();
 		}
 
-		async function updateIdleState(lastPlayedTrack) {
-			// Only update to idle if the track has fully ended
-			if (currentTrackCache.endTime && Date.now() < currentTrackCache.endTime) {
-				console.log('Still within track end time; skipping idle state.');
-				return;
+		function formatTime(ms) {
+			const s = Math.max(0, Math.floor(ms / 1000));
+			return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+		}
+
+		// Updates the elapsed / total time line once a second while playing.
+		function tick() {
+			const el = document.querySelector('#main .number');
+			if (!el) return;
+			if (progress.ms == null || !progress.duration) { el.textContent = ''; return; }
+			const elapsed = Math.min(progress.duration, progress.ms + (Date.now() - progress.at));
+			el.textContent = `${formatTime(elapsed)} / ${formatTime(progress.duration)}`;
+		}
+		setInterval(() => { if (view === 'playing') tick(); }, 1000);
+
+		function showIdle(idle, notAuthorised) {
+			const last = idle.last_played;
+			const key = JSON.stringify([idle.user, idle.listen_count, last && last.name, last && last.artist,
+				(idle.top_albums || []).map(a => a.art), notAuthorised]);
+			if (view === 'idle' && key === lastIdleKey) return;
+			renderIdleLayout();
+			view = 'idle';
+			lastIdleKey = key;
+			shownKey = '';
+
+			document.querySelector('.user').textContent = idle.user || '';
+			document.querySelector('.scrobbles').textContent =
+				idle.listen_count != null ? Number(idle.listen_count).toLocaleString() : '–';
+			document.querySelector('.last_played .track').textContent = last ? last.name : '–';
+			document.querySelector('.last_played .artist').textContent = last ? last.artist : '';
+			document.title = last ? `Last Played: ${last.name} by ${last.artist}` : 'Now Playing';
+
+			const rangeLabels = { this_week: 'This Week', week: 'Last Week', this_month: 'This Month',
+				month: 'Last Month', year: 'Last Year', all_time: 'All Time' };
+			document.querySelector('.list').textContent =
+				`Top Albums - ${rangeLabels[idle.stats_range] || idle.stats_range || ''}`;
+
+			const albums = document.querySelector('.albums');
+			for (const album of idle.top_albums || []) {
+				const img = document.createElement('img');
+				img.className = 'top_albums';
+				img.alt = `${album.name} by ${album.artist}`;
+				setImage(img, album.art);
+				albums.appendChild(img);
 			}
-			if (!document.querySelector('.stat_box.last_played')) {
-				renderIdleLayout();
-			}
 
-			const trackName = lastPlayedTrack.name || 'Unknown Track';
-			const artistName = lastPlayedTrack.artist['#text'] || 'Unknown Artist';
-
-			document.title = `Last Played: ${trackName} by ${artistName}`;
-
-			document.querySelector('.last_played .track').textContent = trackName;
-			document.querySelector('.last_played .artist').textContent = artistName;
-
-			try {
-				const response = await fetch('<?php echo $userInfoEndpoint; ?>');
-				const data = await response.json();
-				const username = data.user.realname || 'Unknown User';
-				const totalScrobbles = parseInt(data.user.playcount || 0, 10);
-
-				const userElement = document.querySelector('.user');
-				const scrobblesElement = document.querySelector('.scrobbles');
-
-				if (userElement) {
-					userElement.textContent = username;
-				}
-
-				if (scrobblesElement) {
-					scrobblesElement.textContent = totalScrobbles.toLocaleString();
-				}
-			} catch (error) {
-				console.error('Error fetching user info:', error);
+			if (notAuthorised) {
+				const n = document.createElement('div');
+				n.className = 'notice';
+				n.textContent = 'Spotify login needed: open spotify_login.php through an SSH tunnel (see PI.md).';
+				document.querySelector('.user').after(n);
 			}
 		}
 
 		function renderNowPlayingLayout() {
-			const container = document.getElementById('container');
-			container.innerHTML = `
+			document.getElementById('container').innerHTML = `
 				<div class="artwork"></div>
 				<section id="main">
-					<img class="art_image" src="" width="500" height="500">
+					<img class="art_image" src="${PLACEHOLDER}" width="500" height="500" alt="">
 					<div class="text">
-						<div class="track">Unknown Track</div>
-						<div class="artist">Unknown Artist</div>
-						<div class="album">Unknown Album</div>
-						<div class="number">0 Plays</div>
+						<div class="track"></div>
+						<div class="artist"></div>
+						<div class="album"></div>
+						<div class="number"></div>
 					</div>
 				</section>
 			`;
 		}
 
 		function renderIdleLayout() {
-			const container = document.getElementById('container');
-			container.innerHTML = `
-				<div class="user">Loading...</div>
+			document.getElementById('container').innerHTML = `
+				<div class="user"></div>
 				<div class="stat_box">
 					<div class="header">Scrobbles</div>
-					<div class="scrobbles">Loading...</div>
+					<div class="scrobbles"></div>
 				</div>
 				<div class="stat_box last_played">
 					<div class="header">Last Played</div>
 					<div class="play_box">
-						<div class="track">Unknown Track</div>
-						<div class="artist">Unknown Artist</div>
+						<div class="track"></div>
+						<div class="artist"></div>
 					</div>
 				</div>
-				<div class="list">Top Albums - Last 7 Days</div>
-				<div class="albums">
-					<?php foreach ($topAlbums as $album): ?>
-						<img class="top_albums" src="<?php echo $album['image'][3]['#text'] ?? 'artwork-placeholder.png'; ?>">
-					<?php endforeach; ?>
-				</div>
+				<div class="list"></div>
+				<div class="albums"></div>
 			`;
 		}
 
-		document.addEventListener("DOMContentLoaded", fetchTrackData);
+		document.addEventListener('DOMContentLoaded', poll);
 	</script>
 </head>
 <body>
