@@ -31,6 +31,7 @@
 				const response = await fetch('api.php', { cache: 'no-store' });
 				const data = await response.json();
 				if (data.errors && data.errors.length) console.warn('api.php:', data.errors);
+				showStatus(data.errors && data.errors.length && data.state !== 'playing' ? data.errors.join(' | ') : '');
 
 				if (data.state === 'playing') {
 					idleCount = 0;
@@ -47,9 +48,24 @@
 				}
 			} catch (error) {
 				console.error('Error fetching api.php:', error);
+				if (view === null) { renderIdleLayout(); view = 'idle'; lastIdleKey = ''; }
+				showStatus('Cannot read api.php: ' + error.message);
 			} finally {
 				setTimeout(poll, delay);
 			}
+		}
+
+		// Small diagnostic line at the bottom of the screen; empty text removes it.
+		function showStatus(text) {
+			let el = document.getElementById('status');
+			if (!text) { if (el) el.remove(); return; }
+			if (!el) {
+				el = document.createElement('div');
+				el.id = 'status';
+				el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;padding:6px 12px;font-size:13px;color:#E8A33D;background:rgba(0,0,0,.7);z-index:10';
+				document.body.appendChild(el);
+			}
+			el.textContent = text;
 		}
 
 		function setImage(img, url) {

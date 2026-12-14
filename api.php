@@ -11,12 +11,24 @@
 //     "idle": { user, listen_count, last_played, top_albums, stats_range },  // when idle
 //     "errors": [ ... ] }
 
-require __DIR__ . '/lib.php';
-
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
 
+// Whatever goes wrong, answer with JSON so the page can show what is happening.
+register_shutdown_function(function () {
+	$e = error_get_last();
+	if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true)) {
+		if (!headers_sent()) http_response_code(200);
+		echo json_encode(['state' => 'idle', 'errors' => ['PHP fatal: ' . $e['message']], 'idle' => new stdClass()]);
+	}
+});
+
+require __DIR__ . '/lib.php';
+
 $out = ['state' => 'idle', 'source' => 'spotify', 'errors' => []];
+if (!is_readable(__DIR__ . '/config.local.php')) $out['errors'][] = 'config.local.php is missing';
+if (LISTENBRAINZ_USER === '') $out['errors'][] = 'LISTENBRAINZ_USER is not set in config.local.php';
+if (SPOTIFY_CLIENT_ID === '') $out['errors'][] = 'SPOTIFY_CLIENT_ID is not set in config.local.php';
 $hasLB = LISTENBRAINZ_USER !== '';
 
 // ---- Now playing: Spotify direct, ListenBrainz as a fallback (also used if the Spotify login has expired).

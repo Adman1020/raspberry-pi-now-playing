@@ -3,8 +3,15 @@
 // Secrets live in config.local.php (gitignored); nothing here is sent to the browser
 // except the tidy JSON that api.php builds.
 
-require __DIR__ . '/config.local.php';
+// Never let PHP warnings/notices leak into the JSON the page parses.
+ini_set('display_errors', '0');
 
+$nowplayingConfig = __DIR__ . '/config.local.php';
+if (is_readable($nowplayingConfig)) require $nowplayingConfig;
+
+if (!defined('SPOTIFY_CLIENT_ID')) define('SPOTIFY_CLIENT_ID', '');
+if (!defined('SPOTIFY_CLIENT_SECRET')) define('SPOTIFY_CLIENT_SECRET', '');
+if (!defined('SPOTIFY_REDIRECT_URI')) define('SPOTIFY_REDIRECT_URI', 'http://127.0.0.1:8888/spotify_login.php');
 if (!defined('NOWPLAYING_DATA_DIR')) define('NOWPLAYING_DATA_DIR', '/var/lib/nowplaying');
 if (!defined('LISTENBRAINZ_USER')) define('LISTENBRAINZ_USER', '');
 if (!defined('LISTENBRAINZ_TOKEN')) define('LISTENBRAINZ_TOKEN', '');
