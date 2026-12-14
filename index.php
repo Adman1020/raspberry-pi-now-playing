@@ -14,7 +14,7 @@
 	<script>
 		// Polls api.php, which reads Spotify (now playing) and ListenBrainz (idle stats) on the Pi.
 		const PLACEHOLDER = 'artwork-placeholder.png';
-		const POLL_PLAYING_MS = 5000;
+		const POLL_PLAYING_MS = 8000;
 		const POLL_IDLE_MS = 15000;
 		const IDLE_CONFIRMATIONS = 2; // idle polls in a row before leaving the now-playing view
 

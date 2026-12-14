@@ -36,6 +36,10 @@ $now = null;
 $loginNeeded = false;
 try {
 	$now = spotifyNowPlaying();
+	// Remember the last good Spotify track so its artwork can be reused if Spotify is rate-limited.
+	if ($now['playing'] && $now['track'] && $now['track']['art']) {
+		try { writeJsonFile(dataPath('last-spotify-track.json'), $now['track']); } catch (Throwable $e3) {}
+	}
 } catch (Throwable $e) {
 	$loginNeeded = $e instanceof SpotifyNotAuthorised;
 	$out['errors'][] = $e->getMessage();
@@ -43,6 +47,12 @@ try {
 		try {
 			$lbTrack = cached('lb-playing-now', 15, 'listenBrainzPlayingNow');
 			if ($lbTrack) {
+				$last = readJsonFile(dataPath('last-spotify-track.json'));
+				$same = fn($a, $b) => mb_strtolower(trim((string)$a)) === mb_strtolower(trim((string)$b));
+				if ($last && $same($last['name'] ?? '', $lbTrack['name']) && $same($last['artist'] ?? '', $lbTrack['artist'])) {
+					$lbTrack['art'] = $last['art'];
+					$lbTrack['duration_ms'] = $lbTrack['duration_ms'] ?: ($last['duration_ms'] ?? null);
+				}
 				$now = ['playing' => true, 'track' => $lbTrack, 'progress_ms' => null];
 				$out['source'] = 'listenbrainz';
 			}

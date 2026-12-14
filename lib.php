@@ -288,7 +288,7 @@ function listenBrainzPlayingNow(): ?array {
 		'name' => $meta['track_name'] ?? '',
 		'artist' => $meta['artist_name'] ?? '',
 		'album' => $meta['release_name'] ?? '',
-		'art' => '',
+		'art' => coverArtUrl($meta['additional_info']['release_mbid'] ?? null, null, 500),
 		'duration_ms' => $meta['additional_info']['duration_ms'] ?? null,
 	];
 }
