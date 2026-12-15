@@ -1,0 +1,53 @@
+# Handoff: now-playing screen debugging (state as of 2026-12-15)
+
+Written so a new session can pick up. No secrets in here. Read `PI.md` first for the architecture.
+
+## Where the code is
+- Branch `claude/holding-screen-not-loading-czbkia` has everything below. **`main` is at `06620b3`** (the first
+  three fixes only). Pushing to `main` was blocked for the later commits; the user must approve that.
+- The Pi (`/var/www/html`, branch `main`, commit `06620b3`) has **not** pulled the two newest branch commits.
+
+| Commit | What |
+|---|---|
+| 92d4007 (on main) | api.php always returns JSON; config.local.php optional; errors shown at bottom of screen |
+| 06620b3 (on main) | Reuse last Spotify artwork when Spotify is rate-limited; ListenBrainz release MBID cover art; poll 8s while playing |
+| 57925f7 (branch only) | Server-side cache of Spotify now-playing (max 1 call/20s, or until track end); recently-played every 60s |
+| next commit (branch only) | Never cache null results; surface "using stale data" errors; error if listen-count is null |
+
+## Problems found and their causes
+1. **Blank screen**: Apache's PHP could not load extensions (`curl.so ... undefined symbol`), so no outside calls worked.
+   Fixed on the Pi by reinstalling `libapache2-mod-php8.4 php8.4-*` and restarting Apache. If it recurs, check
+   `sudo tail /var/log/apache2/error.log` and `apt policy libapache2-mod-php8.4 php8.4-curl`.
+2. **Spotify rate limit**: Spotify gave a ~16h `Retry-After` at 23:08 (Pi time) on 2026-12-14. Backoff file
+   `/var/lib/nowplaying/spotify-backoff.json` had `until` = 1797344379 (about 14:19 Pi time, 2026-12-15). While blocked, the
+   page falls back to ListenBrainz "playing now" (artwork only if it is the same track as the last Spotify one).
+   Root cause of getting limited is unconfirmed (dev-mode quota, earlier broken polling, or something else using the same app).
+3. **Scrobble count shows a dash**: a `null` from ListenBrainz was cached and then served as "stale" for 5 min at a time.
+   With the cache cleared, Apache returns the right count (68k+). The newest branch commit fixes the caching behaviour.
+   Not yet deployed to the Pi.
+4. **Top albums empty**: ListenBrainz returns 204 (stats not calculated yet). Nothing to fix on our side; it fills in when they compute it.
+5. Gotcha: `sudo rm /var/lib/nowplaying/cache-*.json` does nothing (the glob expands as `pi`, who cannot read the dir). Use
+   `sudo sh -c 'rm -f /var/lib/nowplaying/cache-*.json'`.
+
+## Pending decision: take Spotify polling off the Pi via Home Assistant
+Idea (user asked about it, not built): HA's Spotify integration (separate app/quota, assumed) -> HA automation publishes retained
+JSON to MQTT `nowplaying/track` on state/attribute change -> `pi/hyperpixel_mqtt_control_final.py` (or a new service) writes it to
+`/var/lib/nowplaying/ha-now.json` -> `api.php` reads that first, Spotify/ListenBrainz as fallbacks. Elapsed time keeps ticking in the page.
+Open questions: the media player entity ID; how artwork is exposed (HA `entity_picture` is usually a token-protected proxy path, needs
+checking); whether HA's Spotify integration uses the same client ID as this app.
+Home Assistant exploration so far (read-only): SSH add-on shell (`root@192.168.0.4`, host `core-ssh`) has **no python3**; config is under
+`/homeassistant` (automations.yaml, configuration.yaml, packages/, `.storage/application_credentials` exists). Use `grep`/`jq`-free
+shell tools there. Next: grep for `spotify` and `nowplaying/backlight` in `/homeassistant/*.yaml` and `.storage/core.entity_registry`.
+
+## Access
+- A session-generated key was authorised on the Pi (`pi`) and in HA's SSH add-on (`root`), comment `claude-session-nowplaying-2026-12`.
+  The private key lived only on the runner and will not survive; a new session needs the user to authorise a new one
+  (generate with ssh-keygen, give the user the public key and commands).
+- The user should remove the old line from the Pi's `~/.ssh/authorized_keys` and from the HA add-on's `authorized_keys` list.
+- The runner is on the same LAN (192.168.0.0/24): Pi 192.168.0.52, HA 192.168.0.4.
+
+## Housekeeping for the user
+- The ListenBrainz token was pasted in chat earlier; the user has since reset it.
+- The Pi has an untracked `style.min.css.backup` in `/var/www/html`.
+- Deploy on the Pi: `cd /var/www/html && git fetch origin && git checkout <branch> && git pull`, then
+  `sudo sh -c 'rm -f /var/lib/nowplaying/cache-*.json'`; return to main with `git checkout main && git pull`.
