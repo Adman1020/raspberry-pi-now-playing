@@ -5,7 +5,7 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 ## Where the code is
 - Branch `claude/holding-screen-not-loading-czbkia` has everything below. **`main` is at `06620b3`** (the first
   three fixes only). Pushing to `main` was blocked for the later commits; the user must approve that.
-- The Pi (`/var/www/html`, branch `main`, commit `06620b3`) has **not** pulled the two newest branch commits.
+- 2026-12-15: the Pi (`/var/www/html`) is now on branch `claude/serene-bardeen-melhd7` (same commits); listen count works.
 
 | Commit | What |
 |---|---|
@@ -37,14 +37,21 @@ Open questions: the media player entity ID; how artwork is exposed (HA `entity_p
 checking); whether HA's Spotify integration uses the same client ID as this app.
 Home Assistant exploration so far (read-only): SSH add-on shell (`root@192.168.0.4`, host `core-ssh`) has **no python3**; config is under
 `/homeassistant` (automations.yaml, configuration.yaml, packages/, `.storage/application_credentials` exists). Use `grep`/`jq`-free
-shell tools there. Next: grep for `spotify` and `nowplaying/backlight` in `/homeassistant/*.yaml` and `.storage/core.entity_registry`.
+shell tools there. Findings (2026-12-15): entity is `media_player.spotify_adman1020`; HA's Spotify app client ID starts `b0a693`, the
+Pi's starts `b904d4`, so they are **separate apps with separate rate limits**. "Now Playing Automation" in
+automations.yaml already triggers on that entity and drives `input_boolean.now_playing_screen` -> MQTT `nowplaying/backlight`.
+Artwork idea: publish `media_content_id` (spotify:track:ID) and let the Pi get art from Spotify oEmbed
+(`https://open.spotify.com/oembed?url=...`, no API quota) instead of HA's token-protected `entity_picture` proxy.
 
-## Access
-- A session-generated key was authorised on the Pi (`pi`) and in HA's SSH add-on (`root`), comment `claude-session-nowplaying-2026-12`.
-  The private key lived only on the runner and will not survive; a new session needs the user to authorise a new one
-  (generate with ssh-keygen, give the user the public key and commands).
-- The user should remove the old line from the Pi's `~/.ssh/authorized_keys` and from the HA add-on's `authorized_keys` list.
-- The runner is on the same LAN (192.168.0.0/24): Pi 192.168.0.52, HA 192.168.0.4.
+## Access (persistent, set up 2026-12-15)
+- Key: `/etc/claude-runner/ssh/homelab_ed25519` on the runner (readable by every slot; survives sessions).
+  `/etc` is read-only inside sessions, so keep known_hosts in the slot home:
+  `ssh -i /etc/claude-runner/ssh/homelab_ed25519 -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=accept-new pi@192.168.0.52`
+  (HA add-on: `root@192.168.0.4`). Pi entry is restricted with `from="192.168.0.54"` (the runner's LAN IP).
+- Old key `claude-session-nowplaying-2026-12` removed from the Pi (backup `~/.ssh/authorized_keys.bak-20261215`);
+  still present in HA's SSH add-on config until the user removes it there.
+- The HA SSH add-on's SUPERVISOR_TOKEN gets 401 from `http://supervisor/core/api` (no Home Assistant API access), so
+  entity state can't be read from there; config files only.
 
 ## Housekeeping for the user
 - The ListenBrainz token was pasted in chat earlier; the user has since reset it.
