@@ -30,7 +30,7 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
    `sudo sh -c 'rm -f /var/lib/nowplaying/cache-*.json'`.
 
 ## Built 2026-12-15: now playing via Home Assistant (see PI.md, "Now playing via Home Assistant")
-Deployed: Pi on `claude/serene-bardeen-melhd7`, service + script installed (backups `*.bak-20261215` next to them,
+Deployed: Pi on `claude/serene-bardeen-melhd7`, service + script installed (Pi backups deleted 2026-12-15,
 `/home/pi/.config/nowplaying/mqtt.env` holds the MQTT login), automation appended to HA's automations.yaml
 (backup `automations.yaml.bak-20261215`, `ha core check` passed). Pi side tested end to end with a hand-published
 message. Automations reloaded by the user; real data verified (HA republishes about every 30 s). Merged to `main` (419f1d7)
@@ -55,13 +55,12 @@ Artwork idea: publish `media_content_id` (spotify:track:ID) and let the Pi get a
   `/etc` is read-only inside sessions, so keep known_hosts in the slot home:
   `ssh -i /etc/claude-runner/ssh/homelab_ed25519 -o UserKnownHostsFile=~/.ssh/known_hosts -o StrictHostKeyChecking=accept-new pi@192.168.0.52`
   (HA add-on: `root@192.168.0.4`). Pi entry is restricted with `from="192.168.0.54"` (the runner's LAN IP).
-- Old key `claude-session-nowplaying-2026-12` removed from the Pi (backup `~/.ssh/authorized_keys.bak-20261215`);
+- Old key `claude-session-nowplaying-2026-12` removed from the Pi;
   still present in HA's SSH add-on config until the user removes it there.
 - The HA SSH add-on's SUPERVISOR_TOKEN gets 401 from `http://supervisor/core/api` (no Home Assistant API access), so
   entity state can't be read from there; config files only.
 
 ## Housekeeping for the user
 - The ListenBrainz token was pasted in chat earlier; the user has since reset it.
-- The Pi has an untracked `style.min.css.backup` in `/var/www/html`.
 - Deploy on the Pi: `cd /var/www/html && git fetch origin && git checkout <branch> && git pull`, then
   `sudo sh -c 'rm -f /var/lib/nowplaying/cache-*.json'`; return to main with `git checkout main && git pull`.
