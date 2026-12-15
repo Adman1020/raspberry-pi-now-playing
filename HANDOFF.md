@@ -32,7 +32,7 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 ## Built 2026-12-15: now playing via Home Assistant (see PI.md, "Now playing via Home Assistant")
 Deployed: Pi on `claude/serene-bardeen-melhd7`, service + script installed (Pi backups deleted 2026-12-15,
 `/home/pi/.config/nowplaying/mqtt.env` holds the MQTT login), automation appended to HA's automations.yaml
-(backup `automations.yaml.bak-20261215`, `ha core check` passed). Pi side tested end to end with a hand-published
+(`ha core check` passed; backup deleted 2026-12-15). Pi side tested end to end with a hand-published
 message. Automations reloaded by the user; real data verified (HA republishes about every 30 s). Merged to `main` (419f1d7)
 and the Pi is back on `main`. Still untested: pause/skip in practice, podcast artwork via oEmbed.
 
