@@ -16,6 +16,9 @@ define('LISTENBRAINZ_STATS_RANGE', 'week'); // this_week, week, this_month, mont
 // Name shown on the idle screen (defaults to the ListenBrainz user).
 define('DISPLAY_NAME', '');
 
+// "Now playing" from Home Assistant (see PI.md, "Now playing via Home Assistant"). '' = poll Spotify directly.
+// define('HA_NOW_FILE', '/run/nowplaying-ha/now.json');
+
 // Where the Spotify token and caches are kept. Must be writable by Apache (www-data)
 // and outside the web root.
 define('NOWPLAYING_DATA_DIR', '/var/lib/nowplaying');

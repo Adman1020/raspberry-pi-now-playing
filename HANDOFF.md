@@ -29,8 +29,15 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 5. Gotcha: `sudo rm /var/lib/nowplaying/cache-*.json` does nothing (the glob expands as `pi`, who cannot read the dir). Use
    `sudo sh -c 'rm -f /var/lib/nowplaying/cache-*.json'`.
 
-## Pending decision: take Spotify polling off the Pi via Home Assistant
-Idea (user asked about it, not built): HA's Spotify integration (separate app/quota, assumed) -> HA automation publishes retained
+## Built 2026-12-15: now playing via Home Assistant (see PI.md, "Now playing via Home Assistant")
+Deployed: Pi on `claude/serene-bardeen-melhd7`, service + script installed (backups `*.bak-20261215` next to them,
+`/home/pi/.config/nowplaying/mqtt.env` holds the MQTT login), automation appended to HA's automations.yaml
+(backup `automations.yaml.bak-20261215`, `ha core check` passed). Pi side tested end to end with a hand-published
+message. **Pending: user reloads automations in HA** (the add-on can't reach the core API), then check
+`/run/nowplaying-ha/now.json` gets real data and `"source":"homeassistant"`; then merge to main.
+
+Original notes:
+Idea: HA's Spotify integration (separate app/quota, assumed) -> HA automation publishes retained
 JSON to MQTT `nowplaying/track` on state/attribute change -> `pi/hyperpixel_mqtt_control_final.py` (or a new service) writes it to
 `/var/lib/nowplaying/ha-now.json` -> `api.php` reads that first, Spotify/ListenBrainz as fallbacks. Elapsed time keeps ticking in the page.
 Open questions: the media player entity ID; how artwork is exposed (HA `entity_picture` is usually a token-protected proxy path, needs

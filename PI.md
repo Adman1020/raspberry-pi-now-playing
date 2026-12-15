@@ -30,7 +30,8 @@ by cloning upstream into `/var/www/html` and deleting `.git`; it has since been 
    `style.min.css`, `artwork-placeholder.png`).
 2. `index.php` is a static page; its JavaScript polls `api.php` every 5 s while playing, 15 s when idle.
    `api.php` does all outside calls on the Pi, so no keys or tokens reach the browser:
-   - **Now playing:** Spotify Web API `GET /me/player/currently-playing` (title, artist, album, 640px
+   - **Now playing (primary):** Home Assistant, see "Now playing via Home Assistant" below.
+   - **Now playing (fallback):** Spotify Web API `GET /me/player/currently-playing` (title, artist, album, 640px
      artwork, position, duration). Podcasts are shown too.
    - **Idle screen:** last played from Spotify `recently-played`; scrobble count and top albums from
      ListenBrainz (`listen-count`, `stats/user/.../release-groups`), covers from the Cover Art Archive.
@@ -40,6 +41,31 @@ by cloning upstream into `/var/www/html` and deleting `.git`; it has since been 
 3. labwc autostart (`pi/labwc/autostart`) launches Chromium in kiosk mode on `http://nowplaying.local`.
 4. `hyperpixel-mqtt.service` runs `pi/hyperpixel_mqtt_control_final.py`, which switches the display
    backlight on MQTT `nowplaying/backlight` messages. See "Screen power control" below.
+
+## Now playing via Home Assistant
+
+The Pi's own Spotify app kept hitting Spotify's rate limit (a 16-hour block in December 2026), so
+"now playing" now comes from Home Assistant's Spotify integration, which uses a **different Spotify app**
+(client ID starting `b0a693`; the Pi's starts `b904d4`) and so has its own limit.
+
+1. HA automation **"Now Playing - publish Spotify track to MQTT"** (`id: nowplaying_track_publish`, source in
+   `pi/homeassistant/nowplaying-track-automation.yaml`, appended to `/homeassistant/automations.yaml`) publishes
+   `media_player.spotify_adman1020` as retained JSON on **`nowplaying/track`**: `state`, `title`, `artist`, `album`,
+   `content_id` (`spotify:track:ID`), `duration`/`position` (seconds), `position_updated_at`, `sent_at` (epoch seconds).
+   It fires on every state/attribute change, every minute (heartbeat) and on HA start.
+2. `hyperpixel-mqtt.service` also subscribes to that topic and writes the JSON to `/run/nowplaying-ha/now.json`
+   (`RuntimeDirectory`, so it is recreated on restart; the retained message refills it straight away).
+3. `api.php` reads that file first (`HA_NOW_FILE`, set it to `''` in `config.local.php` to disable).
+   Artwork comes from Spotify's public oEmbed endpoint (`open.spotify.com/oembed`, no login, no API quota), cached in
+   `/var/lib/nowplaying/cache-oembed-art.json`. Last played on the idle screen is the last track HA reported.
+4. If the file is missing, older than `HA_NOW_MAX_AGE` (180 s) or HA reports the player `unavailable`, the error is
+   listed and the Pi falls back to Spotify direct, then ListenBrainz.
+
+Limits: HA's Spotify integration polls every ~30 s, so a skip or a new song can show up to ~30 s late
+(the elapsed time stops at the track length meanwhile). MQTT credentials for the service are in
+`/home/pi/.config/nowplaying/mqtt.env` (mode 600, `MQTT_USERNAME=` / `MQTT_PASSWORD=` lines).
+
+Check it: `cat /run/nowplaying-ha/now.json` on the Pi, and `"source":"homeassistant"` in `curl -s localhost/api.php`.
 
 ## Screen power control (presence + playing)
 
@@ -56,13 +82,11 @@ The decision is made by **Home Assistant**, not by anything on this Pi.
 - Only the **backlight** is switched. Chromium keeps running, so the page stays loaded and updates
   while the screen is dark.
 
-**Not verified (inferred, Home Assistant config was not read):**
+**Verified from Home Assistant's `automations.yaml` (2026-12-15):**
 
-- Something in Home Assistant (presumably an automation) publishes `on`/`off` to `nowplaying/backlight`
-  when the room's presence sensor and the Spotify/media player state change. Which sensor and which
-  media player entity it uses is not recorded here.
-- To find it: in Home Assistant, Settings > Automations, look for an automation with an MQTT publish
-  action on `nowplaying/backlight`. Once found, add the entity names and conditions to this section.
+- "Now Playing Automation" triggers on `media_player.spotify_adman1020` and the office occupancy sensor and
+  switches `input_boolean.now_playing_screen` (on when occupied and playing).
+- A second automation publishes that boolean's state, retained, to `nowplaying/backlight`.
 
 Manual test, from any machine with `mosquitto_pub`:
 
@@ -121,7 +145,7 @@ including an `errors` list.
 ## Changes from upstream
 
 - Data source: Spotify Web API + ListenBrainz instead of Last.fm (`api.php`, `lib.php`, `spotify_login.php`);
-  `index.php` rewritten to poll `api.php`. The play-count/loved line is now an elapsed/total time line.
+  `index.php` rewritten to poll `api.php`. "Now playing" read from Home Assistant over MQTT first. The play-count/loved line is now an elapsed/total time line.
 - `index.php`: CSS rule hiding the mouse cursor.
 - `style.min.css`: `cursor:none` on `body`.
 - Extra Pi files under `pi/` (not part of upstream).
@@ -131,7 +155,8 @@ including an `errors` list.
 - Spotify client ID/secret and ListenBrainz user/token in `/var/www/html/config.local.php` on the Pi
   (gitignored; template in `config.local.php.example`).
 - Spotify refresh token in `/var/lib/nowplaying/spotify-token.json` (written by `spotify_login.php`).
-- `MQTT_USERNAME` / `MQTT_PASSWORD` in `/home/pi/hyperpixel_mqtt_control_final.py` on the Pi.
+- `MQTT_USERNAME` / `MQTT_PASSWORD` in `/home/pi/.config/nowplaying/mqtt.env` on the Pi (read by the service's
+  `EnvironmentFile`; until 2026-12-15 they were written into the script itself).
 
 The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of this fork, so deploying is `cd /var/www/html && git pull`.
 
@@ -141,7 +166,8 @@ The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of
 |---|---|
 | `index.php`, `api.php`, `lib.php`, `spotify_login.php`, `style.min.css`, `style.css`, `artwork-placeholder.png` | `/var/www/html/` |
 | (created at setup) | `/var/lib/nowplaying/` (owner `www-data`, mode 770) |
-| `pi/hyperpixel_mqtt_control_final.py` | `/home/pi/hyperpixel_mqtt_control_final.py` |
+| `pi/hyperpixel_mqtt_control_final.py` | `/home/pi/hyperpixel_mqtt_control_final.py` (owner root, mode 755: `sudo install -o root -g root -m 755 ...`) |
+| `pi/homeassistant/nowplaying-track-automation.yaml` | appended to `/homeassistant/automations.yaml` on Home Assistant |
 | `pi/systemd/hyperpixel-mqtt.service` | `/etc/systemd/system/hyperpixel-mqtt.service` |
 | `pi/labwc/*` | `/home/pi/.config/labwc/` |
 | `pi/config.txt` | `/boot/firmware/config.txt` (reference copy, active lines only) |
