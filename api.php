@@ -35,7 +35,7 @@ $hasLB = LISTENBRAINZ_USER !== '';
 $now = null;
 $loginNeeded = false;
 try {
-	$now = spotifyNowPlaying();
+	$now = spotifyNowPlayingCached();
 	// Remember the last good Spotify track so its artwork can be reused if Spotify is rate-limited.
 	if ($now['playing'] && $now['track'] && $now['track']['art']) {
 		try { writeJsonFile(dataPath('last-spotify-track.json'), $now['track']); } catch (Throwable $e3) {}
@@ -83,7 +83,7 @@ $idle = [
 // Last played: Spotify is up to date; ListenBrainz is used if Spotify fails.
 if (!$loginNeeded) {
 	try {
-		$idle['last_played'] = cached('spotify-last-played', 20, 'spotifyLastPlayed');
+		$idle['last_played'] = cached('spotify-last-played', 60, 'spotifyLastPlayed');
 	} catch (Throwable $e) {
 		$out['errors'][] = $e->getMessage();
 	}

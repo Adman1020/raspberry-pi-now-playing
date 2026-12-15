@@ -228,6 +228,37 @@ function spotifyNowPlaying(): array {
 	];
 }
 
+// spotifyNowPlaying() behind a shared server-side cache, so Spotify is asked at most once per
+// ~20s however many pages or tabs are polling. While a track plays the cache expires when the
+// track should end (so a normal song change shows up straight away); the position is advanced
+// by the time since the fetch. A skip or pause can show up to 20s late.
+const SPOTIFY_NOW_MAX_AGE = 20;
+
+function spotifyNowPlayingCached(): array {
+	$path = dataPath('cache-spotify-now.json');
+	$entry = readJsonFile($path);
+	if ($entry && isset($entry['d'], $entry['t'], $entry['ttl'])) {
+		$age = time() - $entry['t'];
+		if ($age >= 0 && $age < $entry['ttl']) {
+			$d = $entry['d'];
+			if ($d['playing'] && $d['progress_ms'] !== null) $d['progress_ms'] += $age * 1000;
+			return $d;
+		}
+	}
+	$d = spotifyNowPlaying(); // throws on errors, which are deliberately not cached
+	$ttl = SPOTIFY_NOW_MAX_AGE;
+	$dur = $d['track']['duration_ms'] ?? null;
+	if ($d['playing'] && $dur && $d['progress_ms'] !== null) {
+		$ttl = max(3, min(SPOTIFY_NOW_MAX_AGE, (int)ceil(($dur - $d['progress_ms']) / 1000) + 1));
+	}
+	try {
+		writeJsonFile($path, ['t' => time(), 'ttl' => $ttl, 'd' => $d]);
+	} catch (Throwable $e) {
+		error_log('nowplaying cache: ' . $e->getMessage());
+	}
+	return $d;
+}
+
 function spotifyLastPlayed(): ?array {
 	$data = spotifyGet('/me/player/recently-played?limit=1');
 	$item = $data['items'][0] ?? null;
