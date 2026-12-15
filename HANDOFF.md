@@ -5,7 +5,7 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 ## Where the code is
 - Branch `claude/holding-screen-not-loading-czbkia` has everything below. **`main` is at `06620b3`** (the first
   three fixes only). Pushing to `main` was blocked for the later commits; the user must approve that.
-- 2026-12-15: the Pi (`/var/www/html`) is now on branch `claude/serene-bardeen-melhd7` (same commits); listen count works.
+- 2026-12-15: everything is on `main` and the Pi (`/var/www/html`) runs `main`.
 
 | Commit | What |
 |---|---|
@@ -33,8 +33,8 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 Deployed: Pi on `claude/serene-bardeen-melhd7`, service + script installed (backups `*.bak-20261215` next to them,
 `/home/pi/.config/nowplaying/mqtt.env` holds the MQTT login), automation appended to HA's automations.yaml
 (backup `automations.yaml.bak-20261215`, `ha core check` passed). Pi side tested end to end with a hand-published
-message. **Pending: user reloads automations in HA** (the add-on can't reach the core API), then check
-`/run/nowplaying-ha/now.json` gets real data and `"source":"homeassistant"`; then merge to main.
+message. Automations reloaded by the user; real data verified (HA republishes about every 30 s). Merged to `main` (419f1d7)
+and the Pi is back on `main`. Still untested: pause/skip in practice, podcast artwork via oEmbed.
 
 Original notes:
 Idea: HA's Spotify integration (separate app/quota, assumed) -> HA automation publishes retained
