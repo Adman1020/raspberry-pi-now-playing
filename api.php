@@ -5,7 +5,7 @@
 // Response:
 //   { "state": "playing" | "idle",
 //     "spotify_login_needed": bool,   // true until spotify_login.php has been used, or after the login expires
-//     "source": "spotify" | "listenbrainz",
+//     "source": "homeassistant" | "spotify" | "listenbrainz",
 //     "track": { name, artist, album, art, duration_ms },   // when playing
 //     "progress_ms": int|null,
 //     "idle": { user, listen_count, last_played, top_albums, stats_range },  // when idle
@@ -31,33 +31,48 @@ if (LISTENBRAINZ_USER === '') $out['errors'][] = 'LISTENBRAINZ_USER is not set i
 if (SPOTIFY_CLIENT_ID === '') $out['errors'][] = 'SPOTIFY_CLIENT_ID is not set in config.local.php';
 $hasLB = LISTENBRAINZ_USER !== '';
 
-// ---- Now playing: Spotify direct, ListenBrainz as a fallback (also used if the Spotify login has expired).
+// ---- Now playing: Home Assistant first (it polls Spotify with its own app, so this Pi's Spotify
+// app stays under its rate limit), then Spotify direct, then ListenBrainz.
 $now = null;
 $loginNeeded = false;
+$haNow = null;
 try {
-	$now = spotifyNowPlayingCached();
-	// Remember the last good Spotify track so its artwork can be reused if Spotify is rate-limited.
-	if ($now['playing'] && $now['track'] && $now['track']['art']) {
-		try { writeJsonFile(dataPath('last-spotify-track.json'), $now['track']); } catch (Throwable $e3) {}
-	}
+	$haNow = homeAssistantNowPlaying();
 } catch (Throwable $e) {
-	$loginNeeded = $e instanceof SpotifyNotAuthorised;
 	$out['errors'][] = $e->getMessage();
-	if ($hasLB) {
-		try {
-			$lbTrack = cached('lb-playing-now', 15, 'listenBrainzPlayingNow');
-			if ($lbTrack) {
-				$last = readJsonFile(dataPath('last-spotify-track.json'));
-				$same = fn($a, $b) => mb_strtolower(trim((string)$a)) === mb_strtolower(trim((string)$b));
-				if ($last && $same($last['name'] ?? '', $lbTrack['name']) && $same($last['artist'] ?? '', $lbTrack['artist'])) {
-					$lbTrack['art'] = $last['art'];
-					$lbTrack['duration_ms'] = $lbTrack['duration_ms'] ?: ($last['duration_ms'] ?? null);
+}
+if ($haNow) {
+	$now = $haNow;
+	$out['source'] = 'homeassistant';
+	if ($now['playing'] && $now['track']) {
+		try { writeJsonFile(dataPath('last-ha-track.json'), $now['track']); } catch (Throwable $e3) {}
+	}
+} else {
+	try {
+		$now = spotifyNowPlayingCached();
+		// Remember the last good Spotify track so its artwork can be reused if Spotify is rate-limited.
+		if ($now['playing'] && $now['track'] && $now['track']['art']) {
+			try { writeJsonFile(dataPath('last-spotify-track.json'), $now['track']); } catch (Throwable $e3) {}
+		}
+	} catch (Throwable $e) {
+		$loginNeeded = $e instanceof SpotifyNotAuthorised;
+		$out['errors'][] = $e->getMessage();
+		if ($hasLB) {
+			try {
+				$lbTrack = cached('lb-playing-now', 15, 'listenBrainzPlayingNow');
+				if ($lbTrack) {
+					$last = readJsonFile(dataPath('last-spotify-track.json'));
+					$same = fn($a, $b) => mb_strtolower(trim((string)$a)) === mb_strtolower(trim((string)$b));
+					if ($last && $same($last['name'] ?? '', $lbTrack['name']) && $same($last['artist'] ?? '', $lbTrack['artist'])) {
+						$lbTrack['art'] = $last['art'];
+						$lbTrack['duration_ms'] = $lbTrack['duration_ms'] ?: ($last['duration_ms'] ?? null);
+					}
+					$now = ['playing' => true, 'track' => $lbTrack, 'progress_ms' => null];
+					$out['source'] = 'listenbrainz';
 				}
-				$now = ['playing' => true, 'track' => $lbTrack, 'progress_ms' => null];
-				$out['source'] = 'listenbrainz';
+			} catch (Throwable $e2) {
+				$out['errors'][] = $e2->getMessage();
 			}
-		} catch (Throwable $e2) {
-			$out['errors'][] = $e2->getMessage();
 		}
 	}
 }
@@ -80,8 +95,10 @@ $idle = [
 	'stats_range' => LISTENBRAINZ_STATS_RANGE,
 ];
 
-// Last played: Spotify is up to date; ListenBrainz is used if Spotify fails.
-if (!$loginNeeded) {
+// Last played: the last track Home Assistant reported, or Spotify; ListenBrainz if neither has one.
+if ($haNow) {
+	$idle['last_played'] = readJsonFile(dataPath('last-ha-track.json'));
+} elseif (!$loginNeeded) {
 	try {
 		$idle['last_played'] = cached('spotify-last-played', 60, 'spotifyLastPlayed');
 	} catch (Throwable $e) {

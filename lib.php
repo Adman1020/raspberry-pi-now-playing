@@ -17,6 +17,11 @@ if (!defined('LISTENBRAINZ_USER')) define('LISTENBRAINZ_USER', '');
 if (!defined('LISTENBRAINZ_TOKEN')) define('LISTENBRAINZ_TOKEN', '');
 if (!defined('LISTENBRAINZ_STATS_RANGE')) define('LISTENBRAINZ_STATS_RANGE', 'week');
 if (!defined('DISPLAY_NAME')) define('DISPLAY_NAME', '');
+// Now playing as published by Home Assistant over MQTT and written by hyperpixel-mqtt.service.
+// Set to '' to skip Home Assistant and poll Spotify directly.
+if (!defined('HA_NOW_FILE')) define('HA_NOW_FILE', '/run/nowplaying-ha/now.json');
+// Home Assistant republishes every minute; older data means it (or the MQTT link) is down.
+if (!defined('HA_NOW_MAX_AGE')) define('HA_NOW_MAX_AGE', 180);
 // Service addresses (overridable for testing).
 if (!defined('SPOTIFY_ACCOUNTS_URL')) define('SPOTIFY_ACCOUNTS_URL', 'https://accounts.spotify.com');
 if (!defined('SPOTIFY_API_URL')) define('SPOTIFY_API_URL', 'https://api.spotify.com/v1');
@@ -341,4 +346,66 @@ function listenBrainzLastListen(): ?array {
 		'art' => coverArtUrl($map['caa_release_mbid'] ?? null, $map['caa_id'] ?? null, 500),
 		'duration_ms' => null,
 	];
+}
+
+// ---------------------------------------------------------------- Home Assistant
+
+// "Now playing" from Home Assistant's Spotify integration (pi/homeassistant/nowplaying-track-automation.yaml),
+// so this Pi doesn't have to poll Spotify. Same shape as spotifyNowPlaying().
+// Returns null when disabled; throws when the data is missing, stale or HA can't see Spotify,
+// so api.php reports why and uses its fallbacks.
+function homeAssistantNowPlaying(): ?array {
+	if (HA_NOW_FILE === '') return null;
+	$m = readJsonFile(HA_NOW_FILE);
+	if (!$m) throw new RuntimeException('No now-playing data from Home Assistant yet (' . HA_NOW_FILE . ')');
+	$age = (int)round(microtime(true) - (float)($m['sent_at'] ?? 0));
+	if ($age > HA_NOW_MAX_AGE) throw new RuntimeException("Home Assistant now-playing data is {$age}s old");
+	$state = (string)($m['state'] ?? '');
+	if ($state === 'unavailable' || $state === 'unknown' || $state === '') {
+		throw new RuntimeException("Home Assistant Spotify player is $state");
+	}
+
+	$track = null;
+	if (trim((string)($m['title'] ?? '')) !== '') {
+		$track = [
+			'name' => (string)$m['title'],
+			'artist' => (string)($m['artist'] ?? ''),
+			'album' => (string)($m['album'] ?? ''),
+			'art' => spotifyOembedArt((string)($m['content_id'] ?? '')),
+			'duration_ms' => is_numeric($m['duration'] ?? null) ? (int)round($m['duration'] * 1000) : null,
+		];
+	}
+	$progress = null;
+	if ($track && is_numeric($m['position'] ?? null)) {
+		$progress = $m['position'] * 1000;
+		if ($state === 'playing' && is_numeric($m['position_updated_at'] ?? null)) {
+			$progress += max(0, microtime(true) - $m['position_updated_at']) * 1000;
+		}
+		if ($track['duration_ms']) $progress = min($progress, $track['duration_ms']);
+		$progress = (int)round($progress);
+	}
+	return ['playing' => $state === 'playing' && $track !== null, 'track' => $track, 'progress_ms' => $progress];
+}
+
+// Artwork for a Spotify URI (spotify:track:ID / spotify:episode:ID) from Spotify's public oEmbed
+// endpoint, which needs no login and doesn't count against the Web API rate limit.
+// Results are kept in one small cache file; failures are not cached and return ''.
+function spotifyOembedArt(string $uri): string {
+	if (!preg_match('/^spotify:(track|episode):[A-Za-z0-9]+$/', $uri)) return '';
+	$path = dataPath('cache-oembed-art.json');
+	$map = readJsonFile($path) ?? [];
+	if (isset($map[$uri])) return $map[$uri];
+	try {
+		[$status, $json] = httpRequest('GET', 'https://open.spotify.com/oembed?url=' . rawurlencode($uri));
+	} catch (Throwable $e) {
+		return '';
+	}
+	$url = ($status === 200 && is_string($json['thumbnail_url'] ?? null)) ? $json['thumbnail_url'] : '';
+	if ($url === '') return '';
+	// oEmbed gives the 300px album image; the same image id with size code b273 is 640px.
+	$url = str_replace('ab67616d00001e02', 'ab67616d0000b273', $url);
+	$map[$uri] = $url;
+	if (count($map) > 300) $map = array_slice($map, -200, null, true);
+	try { writeJsonFile($path, $map); } catch (Throwable $e) { error_log('nowplaying cache: ' . $e->getMessage()); }
+	return $url;
 }

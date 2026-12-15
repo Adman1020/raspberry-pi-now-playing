@@ -1,0 +1,39 @@
+# Home Assistant automation: publishes the Spotify player's state to MQTT `nowplaying/track`
+# (retained JSON), so the Pi reads "now playing" from Home Assistant instead of polling Spotify.
+# Installed by appending it to /homeassistant/automations.yaml (see PI.md, "Now playing via Home Assistant").
+# Fires on any state/attribute change, once a minute as a heartbeat (the Pi ignores data older
+# than 3 minutes and falls back to Spotify/ListenBrainz), and when Home Assistant starts.
+- id: nowplaying_track_publish
+  alias: Now Playing - publish Spotify track to MQTT
+  description: Feeds the now-playing Pi (topic nowplaying/track) so it does not poll Spotify itself.
+  triggers:
+  - trigger: state
+    entity_id:
+    - media_player.spotify_adman1020
+  - trigger: time_pattern
+    minutes: /1
+  - trigger: homeassistant
+    event: start
+  conditions: []
+  actions:
+  - action: mqtt.publish
+    data:
+      topic: nowplaying/track
+      qos: '0'
+      retain: true
+      payload: >-
+        {% set p = 'media_player.spotify_adman1020' %}
+        {{ {
+          'state': states(p),
+          'title': state_attr(p, 'media_title'),
+          'artist': state_attr(p, 'media_artist'),
+          'album': state_attr(p, 'media_album_name'),
+          'content_id': state_attr(p, 'media_content_id'),
+          'content_type': state_attr(p, 'media_content_type'),
+          'duration': state_attr(p, 'media_duration'),
+          'position': state_attr(p, 'media_position'),
+          'position_updated_at': as_timestamp(state_attr(p, 'media_position_updated_at'), none),
+          'sent_at': as_timestamp(now())
+        } | tojson }}
+  mode: queued
+  max: 5

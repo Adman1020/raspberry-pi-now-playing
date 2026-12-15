@@ -7,6 +7,11 @@ After=mosquitto.service
 Type=simple
 User=pi 
 WorkingDirectory=/home/pi/
+# MQTT_USERNAME / MQTT_PASSWORD (KEY=value lines, mode 600). See PI.md.
+EnvironmentFile=-/home/pi/.config/nowplaying/mqtt.env
+# Home Assistant's now-playing JSON is written here for api.php (www-data reads it).
+RuntimeDirectory=nowplaying-ha
+RuntimeDirectoryMode=0755
 ExecStart=/usr/bin/env python3 /home/pi/hyperpixel_mqtt_control_final.py
 Restart=always
 RestartSec=5s 
