@@ -103,6 +103,7 @@ if ($hasLB) {
 	}
 	try {
 		$idle['listen_count'] = cached('lb-listen-count', 300, 'listenBrainzListenCount');
+		if ($idle['listen_count'] === null) $out['errors'][] = 'ListenBrainz listen-count returned no count';
 	} catch (Throwable $e) {
 		$out['errors'][] = $e->getMessage();
 	}
@@ -114,5 +115,6 @@ if ($hasLB) {
 	}
 }
 
+foreach ($GLOBALS['nowplayingStaleErrors'] ?? [] as $m) $out['errors'][] = $m;
 $out['idle'] = $idle;
 echo json_encode($out);

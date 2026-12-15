@@ -52,13 +52,17 @@ function writeJsonFile(string $path, array $data): void {
 function cached(string $key, int $ttl, callable $fetch) {
 	$path = dataPath('cache-' . $key . '.json');
 	$entry = readJsonFile($path);
-	if ($entry && time() - ($entry['t'] ?? 0) < $ttl) return $entry['d'];
+	if ($entry && ($entry['d'] ?? null) !== null && time() - ($entry['t'] ?? 0) < $ttl) return $entry['d'];
 	try {
 		$data = $fetch();
 	} catch (Throwable $e) {
-		if ($entry) return $entry['d'];
+		if ($entry && $entry['d'] !== null) {
+			$GLOBALS['nowplayingStaleErrors'][] = "$key: using stale data ({$e->getMessage()})";
+			return $entry['d'];
+		}
 		throw $e;
 	}
+	if ($data === null) return null; // don't cache "nothing", so the next poll asks again
 	try {
 		writeJsonFile($path, ['t' => time(), 'd' => $data]);
 	} catch (Throwable $e) {
