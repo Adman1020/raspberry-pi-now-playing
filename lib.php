@@ -1,5 +1,5 @@
 <?php
-// Shared helpers: config, HTTP, small file cache, Spotify and ListenBrainz clients.
+// Shared helpers: config, HTTP, small file cache, Spotify and EverPlayed clients.
 // Secrets live in config.local.php (gitignored); nothing here is sent to the browser
 // except the tidy JSON that api.php builds.
 
@@ -13,9 +13,10 @@ if (!defined('SPOTIFY_CLIENT_ID')) define('SPOTIFY_CLIENT_ID', '');
 if (!defined('SPOTIFY_CLIENT_SECRET')) define('SPOTIFY_CLIENT_SECRET', '');
 if (!defined('SPOTIFY_REDIRECT_URI')) define('SPOTIFY_REDIRECT_URI', 'http://127.0.0.1:8888/spotify_login.php');
 if (!defined('NOWPLAYING_DATA_DIR')) define('NOWPLAYING_DATA_DIR', '/var/lib/nowplaying');
-if (!defined('LISTENBRAINZ_USER')) define('LISTENBRAINZ_USER', '');
-if (!defined('LISTENBRAINZ_TOKEN')) define('LISTENBRAINZ_TOKEN', '');
-if (!defined('LISTENBRAINZ_STATS_RANGE')) define('LISTENBRAINZ_STATS_RANGE', 'week');
+if (!defined('EVERPLAYED_URL')) define('EVERPLAYED_URL', 'http://192.168.0.60:8484');
+if (!defined('EVERPLAYED_TOKEN')) define('EVERPLAYED_TOKEN', '');
+if (!defined('TOP_ALBUMS_RANGE')) define('TOP_ALBUMS_RANGE', 'month');
+if (!defined('NOWPLAYING_TIMEZONE')) define('NOWPLAYING_TIMEZONE', 'Europe/London');
 if (!defined('DISPLAY_NAME')) define('DISPLAY_NAME', '');
 // Now playing as published by Home Assistant over MQTT and written by hyperpixel-mqtt.service.
 // Set to '' to skip Home Assistant and poll Spotify directly.
@@ -25,7 +26,6 @@ if (!defined('HA_NOW_MAX_AGE')) define('HA_NOW_MAX_AGE', 180);
 // Service addresses (overridable for testing).
 if (!defined('SPOTIFY_ACCOUNTS_URL')) define('SPOTIFY_ACCOUNTS_URL', 'https://accounts.spotify.com');
 if (!defined('SPOTIFY_API_URL')) define('SPOTIFY_API_URL', 'https://api.spotify.com/v1');
-if (!defined('LISTENBRAINZ_API_URL')) define('LISTENBRAINZ_API_URL', 'https://api.listenbrainz.org');
 
 const USER_AGENT = 'raspberry-pi-now-playing/2.0';
 
@@ -78,8 +78,8 @@ function cached(string $key, int $ttl, callable $fetch) {
 
 // ---------------------------------------------------------------- HTTP
 
-// Returns [status, decoded JSON body or null, headers (lower-case keys)].
-function httpRequest(string $method, string $url, array $headers = [], ?string $body = null): array {
+// Returns [status, raw body, headers (lower-case keys)].
+function httpRaw(string $method, string $url, array $headers = [], ?string $body = null): array {
 	$respHeaders = [];
 	$ch = curl_init($url);
 	curl_setopt_array($ch, [
@@ -102,6 +102,12 @@ function httpRequest(string $method, string $url, array $headers = [], ?string $
 		throw new RuntimeException("HTTP request failed: $err");
 	}
 	$status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+	return [$status, $raw, $respHeaders];
+}
+
+// Returns [status, decoded JSON body or null, headers (lower-case keys)].
+function httpRequest(string $method, string $url, array $headers = [], ?string $body = null): array {
+	[$status, $raw, $respHeaders] = httpRaw($method, $url, $headers, $body);
 	return [$status, $raw === '' ? null : json_decode($raw, true), $respHeaders];
 }
 
@@ -277,74 +283,79 @@ function spotifyLastPlayed(): ?array {
 	return $track;
 }
 
-// ---------------------------------------------------------------- ListenBrainz
+// ---------------------------------------------------------------- EverPlayed
+// Self-hosted listening history: https://github.com/Adman1020/everplayed (API reference at /docs on the server).
 
-function listenBrainzGet(string $path): ?array {
-	$headers = [];
-	if (LISTENBRAINZ_TOKEN !== '') $headers[] = 'Authorization: Token ' . LISTENBRAINZ_TOKEN;
-	[$status, $json] = httpRequest('GET', LISTENBRAINZ_API_URL . $path, $headers);
-	if ($status === 204) return null; // e.g. stats not calculated yet
-	if ($status !== 200) throw new RuntimeException("ListenBrainz $path returned $status");
+// Pictures EverPlayed serves itself; they need the token, so the page gets them through art.php.
+const EVERPLAYED_ART_PATH = '#^/api/(art/[0-9a-f]{32}\.(jpg|png|webp)|image/[0-9]+)$#D';
+
+function everPlayedUrl(string $path): string {
+	return rtrim(EVERPLAYED_URL, '/') . $path;
+}
+
+function everPlayedAuth(): string {
+	return 'Authorization: Bearer ' . EVERPLAYED_TOKEN;
+}
+
+function everPlayedGet(string $path, array $query = []): array {
+	[$status, $json] = httpRequest('GET', everPlayedUrl($path) . ($query ? '?' . http_build_query($query) : ''), [everPlayedAuth()]);
+	if ($status === 401) throw new RuntimeException('EverPlayed rejected EVERPLAYED_TOKEN');
+	if ($status !== 200 || !is_array($json)) throw new RuntimeException("EverPlayed $path returned $status");
 	return $json;
 }
 
-function coverArtUrl(?string $releaseMbid, $caaId, int $size = 250): string {
-	if (!$releaseMbid) return '';
-	$releaseMbid = rawurlencode($releaseMbid);
-	return $caaId
-		? "https://coverartarchive.org/release/$releaseMbid/" . rawurlencode((string)$caaId) . "-$size.jpg"
-		: "https://coverartarchive.org/release/$releaseMbid/front-$size";
+function everPlayedArt(?string $image): string {
+	if (!$image) return '';
+	if (str_starts_with($image, 'https://')) return $image;
+	return preg_match(EVERPLAYED_ART_PATH, $image) ? 'art.php?src=' . rawurlencode($image) : '';
 }
 
-function listenBrainzListenCount(): ?int {
-	$user = rawurlencode(LISTENBRAINZ_USER);
-	$json = listenBrainzGet("/1/user/$user/listen-count");
-	return isset($json['payload']['count']) ? (int)$json['payload']['count'] : null;
-}
-
-function listenBrainzTopAlbums(int $count = 12): array {
-	$user = rawurlencode(LISTENBRAINZ_USER);
-	$range = rawurlencode(LISTENBRAINZ_STATS_RANGE);
-	$json = listenBrainzGet("/1/stats/user/$user/release-groups?range=$range&count=$count");
-	$albums = [];
-	foreach ($json['payload']['release_groups'] ?? [] as $rg) {
-		$albums[] = [
-			'name' => $rg['release_group_name'] ?? '',
-			'artist' => $rg['artist_name'] ?? '',
-			'listens' => $rg['listen_count'] ?? 0,
-			'art' => coverArtUrl($rg['caa_release_mbid'] ?? null, $rg['caa_id'] ?? null),
-		];
-	}
-	return $albums;
-}
-
-// Fallback for when Spotify is unavailable. Lags behind real playback.
-function listenBrainzPlayingNow(): ?array {
-	$user = rawurlencode(LISTENBRAINZ_USER);
-	$json = listenBrainzGet("/1/user/$user/playing-now");
-	$meta = $json['payload']['listens'][0]['track_metadata'] ?? null;
-	if (!$meta) return null;
-	return [
-		'name' => $meta['track_name'] ?? '',
-		'artist' => $meta['artist_name'] ?? '',
-		'album' => $meta['release_name'] ?? '',
-		'art' => coverArtUrl($meta['additional_info']['release_mbid'] ?? null, null, 500),
-		'duration_ms' => $meta['additional_info']['duration_ms'] ?? null,
+// The dates a TOP_ALBUMS_RANGE covers, as EverPlayed's from/to parameters (both days included).
+// week, month and year are the last complete ones.
+function statsRangeDates(string $range, ?DateTimeImmutable $today = null): array {
+	$today ??= new DateTimeImmutable('today', new DateTimeZone(NOWPLAYING_TIMEZONE));
+	$spans = [
+		'this_week' => ['monday this week', null],
+		'week' => ['monday last week', 'sunday last week'],
+		'this_month' => ['first day of this month', null],
+		'month' => ['first day of last month', 'last day of last month'],
+		'this_year' => ['first day of january this year', null],
+		'year' => ['first day of january last year', 'last day of december last year'],
+		'all_time' => [null, null],
 	];
+	if (!isset($spans[$range])) throw new RuntimeException("Unknown TOP_ALBUMS_RANGE '$range'");
+	[$from, $to] = $spans[$range];
+	return array_filter([
+		'from' => $from ? $today->modify($from)->format('Y-m-d') : null,
+		'to' => $to ? $today->modify($to)->format('Y-m-d') : null,
+	]);
 }
 
-function listenBrainzLastListen(): ?array {
-	$user = rawurlencode(LISTENBRAINZ_USER);
-	$json = listenBrainzGet("/1/user/$user/listens?count=1");
-	$meta = $json['payload']['listens'][0]['track_metadata'] ?? null;
-	if (!$meta) return null;
-	$map = $meta['mbid_mapping'] ?? [];
+function everPlayedListenCount(): int {
+	$json = everPlayedGet('/api/totals', ['type' => 'music']);
+	if (!isset($json['plays'])) throw new RuntimeException('EverPlayed /api/totals returned no count');
+	return (int)$json['plays'];
+}
+
+function everPlayedTopAlbums(int $count = 12): array {
+	$json = everPlayedGet('/api/top/album', ['limit' => $count] + statsRangeDates(TOP_ALBUMS_RANGE));
+	return array_map(fn($a) => [
+		'name' => $a['name'] ?? '',
+		'artist' => $a['artist'] ?? '',
+		'listens' => $a['plays'] ?? 0,
+		'art' => everPlayedArt($a['image'] ?? null),
+	], $json);
+}
+
+function everPlayedLastListen(): ?array {
+	$play = everPlayedGet('/api/history', ['type' => 'music', 'limit' => 1])['plays'][0] ?? null;
+	if (!$play) return null;
 	return [
-		'name' => $meta['track_name'] ?? '',
-		'artist' => $meta['artist_name'] ?? '',
-		'album' => $meta['release_name'] ?? '',
-		'art' => coverArtUrl($map['caa_release_mbid'] ?? null, $map['caa_id'] ?? null, 500),
-		'duration_ms' => null,
+		'name' => $play['title'] ?? '',
+		'artist' => $play['artist'] ?? '',
+		'album' => $play['album'] ?? '',
+		'art' => everPlayedArt($play['image'] ?? null),
+		'duration_ms' => $play['duration_ms'] ?? null,
 	];
 }
 

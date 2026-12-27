@@ -12,7 +12,7 @@
 		.notice { margin: 8px 20px 0; font-size: 14px; color: #E8A33D; }
 	</style>
 	<script>
-		// Polls api.php, which reads Spotify (now playing) and ListenBrainz (idle stats) on the Pi.
+		// Polls api.php, which reads Spotify (now playing) and EverPlayed (idle stats) on the Pi.
 		const PLACEHOLDER = 'artwork-placeholder.png';
 		const POLL_PLAYING_MS = 8000;
 		const POLL_IDLE_MS = 15000;
@@ -128,7 +128,7 @@
 			document.title = last ? `Last Played: ${last.name} by ${last.artist}` : 'Now Playing';
 
 			const rangeLabels = { this_week: 'This Week', week: 'Last Week', this_month: 'This Month',
-				month: 'Last Month', year: 'Last Year', all_time: 'All Time' };
+				month: 'Last Month', this_year: 'This Year', year: 'Last Year', all_time: 'All Time' };
 			document.querySelector('.list').textContent =
 				`Top Albums - ${rangeLabels[idle.stats_range] || idle.stats_range || ''}`;
 

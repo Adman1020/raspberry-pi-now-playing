@@ -5,7 +5,8 @@ Fork of [jasontate/raspberry-pi-now-playing](https://github.com/jasontate/raspbe
 
 Upstream read everything from the Last.fm API. Since 1 December 2026 Last.fm only answers read
 calls for keys owned by a Pro subscriber (error 33), so this fork now reads **Spotify directly** for
-"now playing" and **ListenBrainz** for the idle-screen stats. Scrobbling to Last.fm is still free
+"now playing" and **[EverPlayed](https://github.com/Adman1020/everplayed)** (self-hosted, on the Unraid server) for the
+idle-screen stats. Scrobbling to Last.fm is still free
 and unaffected; the screen simply no longer reads from it.
 Upstream is the `upstream` remote; this fork is `origin`. The Pi was originally set up
 by cloning upstream into `/var/www/html` and deleting `.git`; it has since been re-initialised as a checkout of this fork.
@@ -26,17 +27,18 @@ by cloning upstream into `/var/www/html` and deleting `.git`; it has since been 
 
 ## How it works
 
-1. Apache serves `/var/www/html` (this repo's `index.php`, `api.php`, `lib.php`, `spotify_login.php`,
+1. Apache serves `/var/www/html` (this repo's `index.php`, `api.php`, `art.php`, `lib.php`, `spotify_login.php`,
    `style.min.css`, `artwork-placeholder.png`).
-2. `index.php` is a static page; its JavaScript polls `api.php` every 5 s while playing, 15 s when idle.
+2. `index.php` is a static page; its JavaScript polls `api.php` every 8 s while playing, 15 s when idle.
    `api.php` does all outside calls on the Pi, so no keys or tokens reach the browser:
    - **Now playing (primary):** Home Assistant, see "Now playing via Home Assistant" below.
    - **Now playing (fallback):** Spotify Web API `GET /me/player/currently-playing` (title, artist, album, 640px
      artwork, position, duration). Podcasts are shown too.
-   - **Idle screen:** last played from Spotify `recently-played`; scrobble count and top albums from
-     ListenBrainz (`listen-count`, `stats/user/.../release-groups`), covers from the Cover Art Archive.
-   - **Fallbacks:** if Spotify errors, is rate-limited or the login has expired, "now playing" comes from
-     ListenBrainz `playing-now` (no artwork, and it lags) and the idle screen shows a "Spotify login needed" notice.
+   - **Idle screen:** last played from Home Assistant (or Spotify `recently-played`, or EverPlayed `/api/history`);
+     scrobble count (`/api/totals?type=music`) and top albums (`/api/top/album`) from EverPlayed at `http://192.168.0.60:8484`.
+     Covers EverPlayed stores itself need the API token, so the page loads them through `art.php`.
+   - **Fallbacks:** if Home Assistant and Spotify both fail there is no "now playing"; the idle screen shows the
+     error, and a "Spotify login needed" notice if the login has expired. If EverPlayed is down, the last known stats stay up.
    - Spotify tokens and small caches live in `/var/lib/nowplaying` (outside the web root).
 3. labwc autostart (`pi/labwc/autostart`) launches Chromium in kiosk mode on `http://nowplaying.local`.
 4. `hyperpixel-mqtt.service` runs `pi/hyperpixel_mqtt_control_final.py`, which switches the display
@@ -59,7 +61,7 @@ The Pi's own Spotify app kept hitting Spotify's rate limit (a 16-hour block in D
    Artwork comes from Spotify's public oEmbed endpoint (`open.spotify.com/oembed`, no login, no API quota), cached in
    `/var/lib/nowplaying/cache-oembed-art.json`. Last played on the idle screen is the last track HA reported.
 4. If the file is missing, older than `HA_NOW_MAX_AGE` (180 s) or HA reports the player `unavailable`, the error is
-   listed and the Pi falls back to Spotify direct, then ListenBrainz.
+   listed and the Pi falls back to Spotify direct.
 
 Limits: HA's Spotify integration polls every ~30 s, so a skip or a new song can show up to ~30 s late
 (the elapsed time stops at the track length meanwhile). MQTT credentials for the service are in
@@ -94,7 +96,7 @@ Manual test, from any machine with `mosquitto_pub`:
 mosquitto_pub -h 192.168.0.4 -u <user> -P <password> -t nowplaying/backlight -m off   # or: on
 ```
 
-## Spotify + ListenBrainz setup
+## Spotify + EverPlayed setup
 
 One-off, in this order.
 
@@ -107,15 +109,11 @@ One-off, in this order.
 4. If the login later says your account isn't registered for the app, add your Spotify email under
    the app's *User Management*.
 
-**2. ListenBrainz**
+**2. EverPlayed**
 
-1. Create an account at <https://listenbrainz.org>.
-2. Settings > Music services > connect Spotify, so plays are recorded (this is what feeds the scrobble
-   count and top albums; it also feeds the `playing-now` fallback).
-3. Optional: import your Last.fm history (Settings > Import). Turn off "Hide recent listening
-   information" in Last.fm's privacy settings first.
-4. Optional: copy your user token from Settings into `LISTENBRAINZ_TOKEN` (higher rate limits).
-5. Top-album stats are calculated by ListenBrainz periodically, so a new account shows an empty grid for a while.
+1. Open <http://192.168.0.60:8484>, *Settings > Other apps*, and create a token for this screen (it starts `evp_`).
+2. Put it in `EVERPLAYED_TOKEN` in `config.local.php`. `EVERPLAYED_URL` is the server's address.
+3. `TOP_ALBUMS_RANGE` picks the period for the album grid.
 
 **3. On the Pi**
 
@@ -123,7 +121,7 @@ One-off, in this order.
 cd /var/www/html && git pull
 sudo install -d -o www-data -g www-data -m 770 /var/lib/nowplaying
 cp config.local.php.example config.local.php   # the old Last.fm settings are no longer used
-nano config.local.php                          # Spotify client ID/secret, ListenBrainz user
+nano config.local.php                          # Spotify client ID/secret, EverPlayed token
 ```
 
 **4. Log in to Spotify** (from your computer)
@@ -136,15 +134,15 @@ Leave that open, browse to <http://127.0.0.1:8888/spotify_login.php>, click *Log
 and approve. The page refuses requests that don't come in over loopback, so it isn't reachable from
 the rest of the network.
 
-**Every ~6 months** Spotify expires the login. The idle screen then shows "Spotify login needed" and
-"now playing" falls back to ListenBrainz; repeat step 4.
+**Every ~6 months** Spotify expires the login. This only matters while Home Assistant's feed is down:
+the idle screen then shows "Spotify login needed"; repeat step 4.
 
 **Troubleshooting:** `curl -s http://localhost/api.php` on the Pi shows what the screen gets,
 including an `errors` list.
 
 ## Changes from upstream
 
-- Data source: Spotify Web API + ListenBrainz instead of Last.fm (`api.php`, `lib.php`, `spotify_login.php`);
+- Data source: Spotify + EverPlayed instead of Last.fm (`api.php`, `art.php`, `lib.php`, `spotify_login.php`);
   `index.php` rewritten to poll `api.php`. "Now playing" read from Home Assistant over MQTT first. The play-count/loved line is now an elapsed/total time line.
 - `index.php`: CSS rule hiding the mouse cursor.
 - `style.min.css`: `cursor:none` on `body`.
@@ -152,7 +150,7 @@ including an `errors` list.
 
 ## Secrets (not in git)
 
-- Spotify client ID/secret and ListenBrainz user/token in `/var/www/html/config.local.php` on the Pi
+- Spotify client ID/secret and EverPlayed token in `/var/www/html/config.local.php` on the Pi
   (gitignored; template in `config.local.php.example`).
 - Spotify refresh token in `/var/lib/nowplaying/spotify-token.json` (written by `spotify_login.php`).
 - `MQTT_USERNAME` / `MQTT_PASSWORD` in `/home/pi/.config/nowplaying/mqtt.env` on the Pi (read by the service's
@@ -164,7 +162,7 @@ The repo holds placeholders only. `/var/www/html` on the Pi is a git checkout of
 
 | Repo | On the Pi |
 |---|---|
-| `index.php`, `api.php`, `lib.php`, `spotify_login.php`, `style.min.css`, `style.css`, `artwork-placeholder.png` | `/var/www/html/` |
+| `index.php`, `api.php`, `art.php`, `lib.php`, `spotify_login.php`, `style.min.css`, `style.css`, `artwork-placeholder.png` | `/var/www/html/` |
 | (created at setup) | `/var/lib/nowplaying/` (owner `www-data`, mode 770) |
 | `pi/hyperpixel_mqtt_control_final.py` | `/home/pi/hyperpixel_mqtt_control_final.py` (owner root, mode 755: `sudo install -o root -g root -m 755 ...`) |
 | `pi/homeassistant/nowplaying-track-automation.yaml` | appended to `/homeassistant/automations.yaml` on Home Assistant |
@@ -184,5 +182,5 @@ if it ever changes; keep this fork's version.
 ## Rebuild notes
 
 Install `apache2 php php8.4-curl php8.4-mbstring python3-paho-mqtt unclutter chromium`, enable the
-Hyperpixel overlay in `config.txt`, copy the files above, do "Spotify + ListenBrainz setup", then
+Hyperpixel overlay in `config.txt`, copy the files above, do "Spotify + EverPlayed setup", then
 `sudo systemctl enable --now hyperpixel-mqtt.service`.

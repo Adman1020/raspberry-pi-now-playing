@@ -1,11 +1,11 @@
 <?php
-// JSON endpoint polled by index.php. All Spotify and ListenBrainz calls happen here,
+// JSON endpoint polled by index.php. All Spotify and EverPlayed calls happen here,
 // on the Pi, so no keys or tokens ever reach the browser.
 //
 // Response:
 //   { "state": "playing" | "idle",
 //     "spotify_login_needed": bool,   // true until spotify_login.php has been used, or after the login expires
-//     "source": "homeassistant" | "spotify" | "listenbrainz",
+//     "source": "homeassistant" | "spotify",
 //     "track": { name, artist, album, art, duration_ms },   // when playing
 //     "progress_ms": int|null,
 //     "idle": { user, listen_count, last_played, top_albums, stats_range },  // when idle
@@ -27,12 +27,12 @@ require __DIR__ . '/lib.php';
 
 $out = ['state' => 'idle', 'source' => 'spotify', 'errors' => []];
 if (!is_readable(__DIR__ . '/config.local.php')) $out['errors'][] = 'config.local.php is missing';
-if (LISTENBRAINZ_USER === '') $out['errors'][] = 'LISTENBRAINZ_USER is not set in config.local.php';
+if (EVERPLAYED_TOKEN === '') $out['errors'][] = 'EVERPLAYED_TOKEN is not set in config.local.php';
 if (SPOTIFY_CLIENT_ID === '') $out['errors'][] = 'SPOTIFY_CLIENT_ID is not set in config.local.php';
-$hasLB = LISTENBRAINZ_USER !== '';
+$hasEverPlayed = EVERPLAYED_TOKEN !== '';
 
 // ---- Now playing: Home Assistant first (it polls Spotify with its own app, so this Pi's Spotify
-// app stays under its rate limit), then Spotify direct, then ListenBrainz.
+// app stays under its rate limit), then Spotify direct.
 $now = null;
 $loginNeeded = false;
 $haNow = null;
@@ -50,30 +50,9 @@ if ($haNow) {
 } else {
 	try {
 		$now = spotifyNowPlayingCached();
-		// Remember the last good Spotify track so its artwork can be reused if Spotify is rate-limited.
-		if ($now['playing'] && $now['track'] && $now['track']['art']) {
-			try { writeJsonFile(dataPath('last-spotify-track.json'), $now['track']); } catch (Throwable $e3) {}
-		}
 	} catch (Throwable $e) {
 		$loginNeeded = $e instanceof SpotifyNotAuthorised;
 		$out['errors'][] = $e->getMessage();
-		if ($hasLB) {
-			try {
-				$lbTrack = cached('lb-playing-now', 15, 'listenBrainzPlayingNow');
-				if ($lbTrack) {
-					$last = readJsonFile(dataPath('last-spotify-track.json'));
-					$same = fn($a, $b) => mb_strtolower(trim((string)$a)) === mb_strtolower(trim((string)$b));
-					if ($last && $same($last['name'] ?? '', $lbTrack['name']) && $same($last['artist'] ?? '', $lbTrack['artist'])) {
-						$lbTrack['art'] = $last['art'];
-						$lbTrack['duration_ms'] = $lbTrack['duration_ms'] ?: ($last['duration_ms'] ?? null);
-					}
-					$now = ['playing' => true, 'track' => $lbTrack, 'progress_ms' => null];
-					$out['source'] = 'listenbrainz';
-				}
-			} catch (Throwable $e2) {
-				$out['errors'][] = $e2->getMessage();
-			}
-		}
 	}
 }
 $out['spotify_login_needed'] = $loginNeeded;
@@ -88,14 +67,14 @@ if ($now && $now['playing'] && $now['track']) {
 
 // ---- Idle screen data.
 $idle = [
-	'user' => DISPLAY_NAME !== '' ? DISPLAY_NAME : LISTENBRAINZ_USER,
+	'user' => DISPLAY_NAME,
 	'listen_count' => null,
 	'last_played' => null,
 	'top_albums' => [],
-	'stats_range' => LISTENBRAINZ_STATS_RANGE,
+	'stats_range' => TOP_ALBUMS_RANGE,
 ];
 
-// Last played: the last track Home Assistant reported, or Spotify; ListenBrainz if neither has one.
+// Last played: the last track Home Assistant reported, or Spotify; EverPlayed if neither has one.
 if ($haNow) {
 	$idle['last_played'] = readJsonFile(dataPath('last-ha-track.json'));
 } elseif (!$loginNeeded) {
@@ -110,28 +89,20 @@ if ($now && $now['track'] && !$now['playing']) {
 	$idle['last_played'] = $now['track'];
 }
 
-if ($hasLB) {
-	if (!$idle['last_played']) {
+if ($hasEverPlayed) {
+	$fetch = function (string $field, string $key, int $ttl, callable $get) use (&$idle, &$out) {
 		try {
-			$idle['last_played'] = cached('lb-last-listen', 60, 'listenBrainzLastListen');
+			$idle[$field] = cached($key, $ttl, $get);
 		} catch (Throwable $e) {
 			$out['errors'][] = $e->getMessage();
 		}
-	}
-	try {
-		$idle['listen_count'] = cached('lb-listen-count', 300, 'listenBrainzListenCount');
-		if ($idle['listen_count'] === null) $out['errors'][] = 'ListenBrainz listen-count returned no count';
-	} catch (Throwable $e) {
-		$out['errors'][] = $e->getMessage();
-	}
-	try {
-		// ListenBrainz recalculates stats periodically, so there's no point asking often.
-		$idle['top_albums'] = cached('lb-top-albums', 3600, fn() => listenBrainzTopAlbums(12));
-	} catch (Throwable $e) {
-		$out['errors'][] = $e->getMessage();
-	}
+	};
+	if (!$idle['last_played']) $fetch('last_played', 'ep-last-listen', 60, 'everPlayedLastListen');
+	$fetch('listen_count', 'ep-listen-count', 60, 'everPlayedListenCount');
+	$fetch('top_albums', 'ep-top-albums-' . TOP_ALBUMS_RANGE, 600, fn() => everPlayedTopAlbums(12));
 }
 
 foreach ($GLOBALS['nowplayingStaleErrors'] ?? [] as $m) $out['errors'][] = $m;
+$out['errors'] = array_values(array_unique($out['errors']));
 $out['idle'] = $idle;
 echo json_encode($out);

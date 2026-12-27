@@ -2,7 +2,7 @@
 # (retained JSON), so the Pi reads "now playing" from Home Assistant instead of polling Spotify.
 # Installed by appending it to /homeassistant/automations.yaml (see PI.md, "Now playing via Home Assistant").
 # Fires on any state/attribute change, once a minute as a heartbeat (the Pi ignores data older
-# than 3 minutes and falls back to Spotify/ListenBrainz), and when Home Assistant starts.
+# than 3 minutes and falls back to Spotify direct), and when Home Assistant starts.
 - id: nowplaying_track_publish
   alias: Now Playing - publish Spotify track to MQTT
   description: Feeds the now-playing Pi (topic nowplaying/track) so it does not poll Spotify itself.
