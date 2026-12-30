@@ -5,6 +5,9 @@ Written so a new session can pick up. No secrets in here. Read `PI.md` first for
 **Update 2026-12-27:** listening history moved from ListenBrainz to EverPlayed (self-hosted, `http://192.168.0.60:8484`);
 all ListenBrainz code is gone. Notes below that mention ListenBrainz are history. `PI.md` describes the current setup.
 
+**2026-12-30:** the runner's LAN IP is now 192.168.0.56, so the Pi refuses its key (the `authorized_keys` entry has
+`from="192.168.0.54"`). The user has to update that entry on the Pi, ideally with a DHCP reservation for the runner.
+
 ## Where the code is
 - Branch `claude/holding-screen-not-loading-czbkia` has everything below. **`main` is at `06620b3`** (the first
   three fixes only). Pushing to `main` was blocked for the later commits; the user must approve that.
