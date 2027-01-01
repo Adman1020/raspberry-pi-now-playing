@@ -40,7 +40,9 @@ by cloning upstream into `/var/www/html` and deleting `.git`; it has since been 
    - **Fallbacks:** if Home Assistant and Spotify both fail there is no "now playing"; the idle screen shows the
      error, and a "Spotify login needed" notice if the login has expired. If EverPlayed is down, the last known stats stay up.
    - Spotify tokens and small caches live in `/var/lib/nowplaying` (outside the web root).
-3. labwc autostart (`pi/labwc/autostart`) launches Chromium in kiosk mode on `http://nowplaying.local`.
+3. labwc autostart (`pi/labwc/autostart`) launches Chromium in kiosk mode on `http://localhost`.
+   Don't use `nowplaying.local` here: on 2027-01-01 avahi renamed the Pi to `nowplaying-2.local` after an IPv6 address
+   change and the page froze with "Failed to fetch". `/etc/hosts` on the Pi also maps `nowplaying.local` to 127.0.0.1.
 4. `hyperpixel-mqtt.service` runs `pi/hyperpixel_mqtt_control_final.py`, which switches the display
    backlight on MQTT `nowplaying/backlight` messages. See "Screen power control" below.
 

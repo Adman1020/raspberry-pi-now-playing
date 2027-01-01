@@ -1,1 +1,1 @@
-chromium http://nowplaying.local --kiosk --noerrdialogs --disable-infobars --no-first-run --hide-scrollbars --start-maximized --password-store=basic
+chromium http://localhost --kiosk --noerrdialogs --disable-infobars --no-first-run --hide-scrollbars --start-maximized --password-store=basic
